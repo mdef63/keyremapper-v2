@@ -6,7 +6,19 @@ pub struct SpecialChar {
     pub value: &'static str,
     pub name: &'static str,
     pub code: &'static str,
+    /// Категория для группировки в палитре — одна из [`CATEGORIES`].
+    pub category: &'static str,
 }
+
+/// Категории каталога в порядке отображения в палитре.
+pub const CATEGORIES: &[&str] = &[
+    "Тире и дефисы",
+    "Валюты",
+    "Кавычки и пунктуация",
+    "Технические и математические знаки",
+    "Маркеры и стрелки",
+    "Пробелы",
+];
 
 /// Каталог символов: тире, валюты стран СНГ и прочие полезные знаки.
 ///
@@ -14,73 +26,73 @@ pub struct SpecialChar {
 /// кодовых позиций в Unicode нет, поэтому они здесь отсутствуют.
 pub const CATALOG: &[SpecialChar] = &[
     // Тире и дефисы
-    SpecialChar { value: "—", name: "Длинное тире (em dash)", code: "U+2014" },
-    SpecialChar { value: "–", name: "Короткое тире (en dash)", code: "U+2013" },
-    SpecialChar { value: "‐", name: "Дефис (hyphen)", code: "U+2010" },
-    SpecialChar { value: "−", name: "Знак минус (minus sign)", code: "U+2212" },
-    SpecialChar { value: "‑", name: "Неразрывный дефис", code: "U+2011" },
-    SpecialChar { value: "―", name: "Горизонтальная линейка", code: "U+2015" },
+    SpecialChar { value: "—", name: "Длинное тире (em dash)", code: "U+2014", category: "Тире и дефисы" },
+    SpecialChar { value: "–", name: "Короткое тире (en dash)", code: "U+2013", category: "Тире и дефисы" },
+    SpecialChar { value: "‐", name: "Дефис (hyphen)", code: "U+2010", category: "Тире и дефисы" },
+    SpecialChar { value: "−", name: "Знак минус (minus sign)", code: "U+2212", category: "Тире и дефисы" },
+    SpecialChar { value: "‑", name: "Неразрывный дефис", code: "U+2011", category: "Тире и дефисы" },
+    SpecialChar { value: "―", name: "Горизонтальная линейка", code: "U+2015", category: "Тире и дефисы" },
     // Валюты
-    SpecialChar { value: "₽", name: "Российский рубль", code: "U+20BD" },
-    SpecialChar { value: "₴", name: "Украинская гривна", code: "U+20B4" },
-    SpecialChar { value: "₸", name: "Казахский тенге", code: "U+20B8" },
-    SpecialChar { value: "₾", name: "Грузинский лари", code: "U+20BE" },
-    SpecialChar { value: "₼", name: "Азербайджанский манат", code: "U+20BC" },
-    SpecialChar { value: "֏", name: "Армянский драм", code: "U+058F" },
-    SpecialChar { value: "₮", name: "Монгольский тугрик", code: "U+20AE" },
-    SpecialChar { value: "₺", name: "Турецкая лира", code: "U+20BA" },
-    SpecialChar { value: "€", name: "Евро", code: "U+20AC" },
-    SpecialChar { value: "$", name: "Доллар США", code: "U+0024" },
-    SpecialChar { value: "£", name: "Фунт стерлингов", code: "U+00A3" },
-    SpecialChar { value: "¥", name: "Иена / юань", code: "U+00A5" },
-    SpecialChar { value: "₩", name: "Корейская вона", code: "U+20A9" },
-    SpecialChar { value: "₹", name: "Индийская рупия", code: "U+20B9" },
-    SpecialChar { value: "₪", name: "Израильский шекель", code: "U+20AA" },
-    SpecialChar { value: "₣", name: "Франк", code: "U+20A3" },
+    SpecialChar { value: "₽", name: "Российский рубль", code: "U+20BD", category: "Валюты" },
+    SpecialChar { value: "₴", name: "Украинская гривна", code: "U+20B4", category: "Валюты" },
+    SpecialChar { value: "₸", name: "Казахский тенге", code: "U+20B8", category: "Валюты" },
+    SpecialChar { value: "₾", name: "Грузинский лари", code: "U+20BE", category: "Валюты" },
+    SpecialChar { value: "₼", name: "Азербайджанский манат", code: "U+20BC", category: "Валюты" },
+    SpecialChar { value: "֏", name: "Армянский драм", code: "U+058F", category: "Валюты" },
+    SpecialChar { value: "₮", name: "Монгольский тугрик", code: "U+20AE", category: "Валюты" },
+    SpecialChar { value: "₺", name: "Турецкая лира", code: "U+20BA", category: "Валюты" },
+    SpecialChar { value: "€", name: "Евро", code: "U+20AC", category: "Валюты" },
+    SpecialChar { value: "$", name: "Доллар США", code: "U+0024", category: "Валюты" },
+    SpecialChar { value: "£", name: "Фунт стерлингов", code: "U+00A3", category: "Валюты" },
+    SpecialChar { value: "¥", name: "Иена / юань", code: "U+00A5", category: "Валюты" },
+    SpecialChar { value: "₩", name: "Корейская вона", code: "U+20A9", category: "Валюты" },
+    SpecialChar { value: "₹", name: "Индийская рупия", code: "U+20B9", category: "Валюты" },
+    SpecialChar { value: "₪", name: "Израильский шекель", code: "U+20AA", category: "Валюты" },
+    SpecialChar { value: "₣", name: "Франк", code: "U+20A3", category: "Валюты" },
     // Кавычки и пунктуация
-    SpecialChar { value: "«", name: "Кавычка-ёлочка левая", code: "U+00AB" },
-    SpecialChar { value: "»", name: "Кавычка-ёлочка правая", code: "U+00BB" },
-    SpecialChar { value: "“", name: "Кавычка-лапки левая", code: "U+201C" },
-    SpecialChar { value: "”", name: "Кавычка-лапки правая", code: "U+201D" },
-    SpecialChar { value: "‚", name: "Одинарная кавычка нижняя", code: "U+201A" },
-    SpecialChar { value: "‘", name: "Одинарная кавычка левая", code: "U+2018" },
-    SpecialChar { value: "’", name: "Одинарная кавычка правая", code: "U+2019" },
-    SpecialChar { value: "…", name: "Многоточие", code: "U+2026" },
-    SpecialChar { value: "‰", name: "Промилле", code: "U+2030" },
-    SpecialChar { value: "†", name: "Даггер (dagger)", code: "U+2020" },
+    SpecialChar { value: "«", name: "Кавычка-ёлочка левая", code: "U+00AB", category: "Кавычки и пунктуация" },
+    SpecialChar { value: "»", name: "Кавычка-ёлочка правая", code: "U+00BB", category: "Кавычки и пунктуация" },
+    SpecialChar { value: "“", name: "Кавычка-лапки левая", code: "U+201C", category: "Кавычки и пунктуация" },
+    SpecialChar { value: "”", name: "Кавычка-лапки правая", code: "U+201D", category: "Кавычки и пунктуация" },
+    SpecialChar { value: "‚", name: "Одинарная кавычка нижняя", code: "U+201A", category: "Кавычки и пунктуация" },
+    SpecialChar { value: "‘", name: "Одинарная кавычка левая", code: "U+2018", category: "Кавычки и пунктуация" },
+    SpecialChar { value: "’", name: "Одинарная кавычка правая", code: "U+2019", category: "Кавычки и пунктуация" },
+    SpecialChar { value: "…", name: "Многоточие", code: "U+2026", category: "Кавычки и пунктуация" },
+    SpecialChar { value: "‰", name: "Промилле", code: "U+2030", category: "Кавычки и пунктуация" },
+    SpecialChar { value: "†", name: "Даггер (dagger)", code: "U+2020", category: "Кавычки и пунктуация" },
     // Технические и математические знаки
-    SpecialChar { value: "№", name: "Номер (numero)", code: "U+2116" },
-    SpecialChar { value: "§", name: "Параграф", code: "U+00A7" },
-    SpecialChar { value: "¶", name: "Знак абзаца (pilcrow)", code: "U+00B6" },
-    SpecialChar { value: "©", name: "Копирайт", code: "U+00A9" },
-    SpecialChar { value: "®", name: "Зарегистрированная марка", code: "U+00AE" },
-    SpecialChar { value: "™", name: "Товарный знак", code: "U+2122" },
-    SpecialChar { value: "°", name: "Градус", code: "U+00B0" },
-    SpecialChar { value: "±", name: "Плюс-минус", code: "U+00B1" },
-    SpecialChar { value: "×", name: "Знак умножения", code: "U+00D7" },
-    SpecialChar { value: "÷", name: "Знак деления", code: "U+00F7" },
-    SpecialChar { value: "≠", name: "Не равно", code: "U+2260" },
-    SpecialChar { value: "≈", name: "Приблизительно равно", code: "U+2248" },
-    SpecialChar { value: "≤", name: "Меньше или равно", code: "U+2264" },
-    SpecialChar { value: "≥", name: "Больше или равно", code: "U+2265" },
-    SpecialChar { value: "∞", name: "Бесконечность", code: "U+221E" },
-    SpecialChar { value: "√", name: "Квадратный корень", code: "U+221A" },
-    SpecialChar { value: "∑", name: "Знак суммы", code: "U+2211" },
-    SpecialChar { value: "π", name: "Пи", code: "U+03C0" },
+    SpecialChar { value: "№", name: "Номер (numero)", code: "U+2116", category: "Технические и математические знаки" },
+    SpecialChar { value: "§", name: "Параграф", code: "U+00A7", category: "Технические и математические знаки" },
+    SpecialChar { value: "¶", name: "Знак абзаца (pilcrow)", code: "U+00B6", category: "Технические и математические знаки" },
+    SpecialChar { value: "©", name: "Копирайт", code: "U+00A9", category: "Технические и математические знаки" },
+    SpecialChar { value: "®", name: "Зарегистрированная марка", code: "U+00AE", category: "Технические и математические знаки" },
+    SpecialChar { value: "™", name: "Товарный знак", code: "U+2122", category: "Технические и математические знаки" },
+    SpecialChar { value: "°", name: "Градус", code: "U+00B0", category: "Технические и математические знаки" },
+    SpecialChar { value: "±", name: "Плюс-минус", code: "U+00B1", category: "Технические и математические знаки" },
+    SpecialChar { value: "×", name: "Знак умножения", code: "U+00D7", category: "Технические и математические знаки" },
+    SpecialChar { value: "÷", name: "Знак деления", code: "U+00F7", category: "Технические и математические знаки" },
+    SpecialChar { value: "≠", name: "Не равно", code: "U+2260", category: "Технические и математические знаки" },
+    SpecialChar { value: "≈", name: "Приблизительно равно", code: "U+2248", category: "Технические и математические знаки" },
+    SpecialChar { value: "≤", name: "Меньше или равно", code: "U+2264", category: "Технические и математические знаки" },
+    SpecialChar { value: "≥", name: "Больше или равно", code: "U+2265", category: "Технические и математические знаки" },
+    SpecialChar { value: "∞", name: "Бесконечность", code: "U+221E", category: "Технические и математические знаки" },
+    SpecialChar { value: "√", name: "Квадратный корень", code: "U+221A", category: "Технические и математические знаки" },
+    SpecialChar { value: "∑", name: "Знак суммы", code: "U+2211", category: "Технические и математические знаки" },
+    SpecialChar { value: "π", name: "Пи", code: "U+03C0", category: "Технические и математические знаки" },
     // Маркеры и стрелки
-    SpecialChar { value: "•", name: "Маркер списка (bullet)", code: "U+2022" },
-    SpecialChar { value: "✓", name: "Галочка", code: "U+2713" },
-    SpecialChar { value: "✔", name: "Жирная галочка", code: "U+2714" },
-    SpecialChar { value: "✕", name: "Крестик", code: "U+2715" },
-    SpecialChar { value: "☑", name: "Галочка в квадрате", code: "U+2611" },
-    SpecialChar { value: "→", name: "Стрелка вправо", code: "U+2192" },
-    SpecialChar { value: "←", name: "Стрелка влево", code: "U+2190" },
-    SpecialChar { value: "↑", name: "Стрелка вверх", code: "U+2191" },
-    SpecialChar { value: "↓", name: "Стрелка вниз", code: "U+2193" },
-    SpecialChar { value: "⇒", name: "Двойная стрелка вправо", code: "U+21D2" },
-    SpecialChar { value: "↔", name: "Двухнаправленная стрелка", code: "U+2194" },
+    SpecialChar { value: "•", name: "Маркер списка (bullet)", code: "U+2022", category: "Маркеры и стрелки" },
+    SpecialChar { value: "✓", name: "Галочка", code: "U+2713", category: "Маркеры и стрелки" },
+    SpecialChar { value: "✔", name: "Жирная галочка", code: "U+2714", category: "Маркеры и стрелки" },
+    SpecialChar { value: "✕", name: "Крестик", code: "U+2715", category: "Маркеры и стрелки" },
+    SpecialChar { value: "☑", name: "Галочка в квадрате", code: "U+2611", category: "Маркеры и стрелки" },
+    SpecialChar { value: "→", name: "Стрелка вправо", code: "U+2192", category: "Маркеры и стрелки" },
+    SpecialChar { value: "←", name: "Стрелка влево", code: "U+2190", category: "Маркеры и стрелки" },
+    SpecialChar { value: "↑", name: "Стрелка вверх", code: "U+2191", category: "Маркеры и стрелки" },
+    SpecialChar { value: "↓", name: "Стрелка вниз", code: "U+2193", category: "Маркеры и стрелки" },
+    SpecialChar { value: "⇒", name: "Двойная стрелка вправо", code: "U+21D2", category: "Маркеры и стрелки" },
+    SpecialChar { value: "↔", name: "Двухнаправленная стрелка", code: "U+2194", category: "Маркеры и стрелки" },
     // Пробелы
-    SpecialChar { value: "\u{00A0}", name: "Неразрывный пробел", code: "U+00A0" },
+    SpecialChar { value: "\u{00A0}", name: "Неразрывный пробел", code: "U+00A0", category: "Пробелы" },
 ];
 
 /// Разбор пользовательского ввода символа: `0x20BD`, `U+20BD`, `\u20BD`,
@@ -271,5 +283,41 @@ mod tests {
                 entry.name
             );
         }
+    }
+
+    #[test]
+    fn catalog_categories_are_declared_and_non_empty() {
+        for entry in CATALOG {
+            assert!(
+                CATEGORIES.contains(&entry.category),
+                "неизвестная категория {:?} у символа {}",
+                entry.category,
+                entry.name
+            );
+        }
+        for category in CATEGORIES {
+            assert!(
+                CATALOG.iter().any(|entry| entry.category == *category),
+                "категория {category} объявлена, но пуста"
+            );
+        }
+    }
+
+    #[test]
+    fn catalog_groups_categories_contiguously() {
+        // Символы одной категории идут слитно, а порядок групп совпадает
+        // с CATEGORIES — иначе заголовки в палитре перебивались бы.
+        let mut groups: Vec<&str> = Vec::new();
+        for entry in CATALOG {
+            if groups.last() != Some(&entry.category) {
+                assert!(
+                    !groups.contains(&entry.category),
+                    "категория {:?} встречается не слитно",
+                    entry.category
+                );
+                groups.push(entry.category);
+            }
+        }
+        assert_eq!(groups, CATEGORIES);
     }
 }

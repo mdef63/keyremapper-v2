@@ -7,8 +7,10 @@ use crate::config::{
 };
 use crate::input::Action;
 use crate::ui_style::{
-    card, chip, error_label, hint, info_label, keycap, muted, primary_button, section_header,
-    success_label, tokens, warning_label,
+    card, chip, empty_state, error_label, hint, info_label, keycap, kbd_combo, muted,
+    primary_button, section_header, semibold, subcard, success_label, token_chip, tokens,
+    warning_label, ACCENT, DATETIME_STRIP, HOTKEY_STRIP, LAUNCH_STRIP, SEQUENCE_STRIP,
+    SYMBOL_STRIP,
 };
 use crate::{datetime, special_chars};
 use super::{Tab, Target};
@@ -395,6 +397,126 @@ impl KeyDraft {
     }
 }
 
+/// Куда записывается результат записи горячих клавиш.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RecorderTarget {
+    /// `settings.toggle_hotkey`.
+    Toggle,
+    /// `extra_remappings[index].keys`.
+    ExtraKeys(usize),
+    /// Сочетание внутри черновика: действие или шаг последовательности.
+    Draft {
+        /// Какой черновик: клавиша F1–F12 или дополнительное сочетание.
+        owner: DraftOwner,
+        /// `None` — сочетание действия, `Some(i)` — i-й шаг последовательности.
+        step: Option<usize>,
+    },
+}
+
+/// Владелец черновика в рекордере сочетаний клавиш.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DraftOwner {
+    Key(KeyId),
+    Extra(usize),
+}
+
+/// Клавиша egui → [`HotkeyKey`]; `None`, если клавишу нельзя использовать
+/// в сочетаниях (пунктуация, Copy/Cut/Paste и прочее).
+pub(super) fn hotkey_key_from_egui(key: egui::Key) -> Option<HotkeyKey> {
+    use egui::Key as K;
+    match key {
+        K::ArrowLeft => Some(HotkeyKey::Left),
+        K::ArrowRight => Some(HotkeyKey::Right),
+        K::ArrowUp => Some(HotkeyKey::Up),
+        K::ArrowDown => Some(HotkeyKey::Down),
+        K::Escape => Some(HotkeyKey::Escape),
+        K::Tab => Some(HotkeyKey::Tab),
+        K::Backspace => Some(HotkeyKey::Backspace),
+        K::Enter => Some(HotkeyKey::Enter),
+        K::Space => Some(HotkeyKey::Space),
+        K::Insert => Some(HotkeyKey::Insert),
+        K::Delete => Some(HotkeyKey::Delete),
+        K::Home => Some(HotkeyKey::Home),
+        K::End => Some(HotkeyKey::End),
+        K::PageUp => Some(HotkeyKey::PageUp),
+        K::PageDown => Some(HotkeyKey::PageDown),
+        K::F1 => Some(HotkeyKey::F1),
+        K::F2 => Some(HotkeyKey::F2),
+        K::F3 => Some(HotkeyKey::F3),
+        K::F4 => Some(HotkeyKey::F4),
+        K::F5 => Some(HotkeyKey::F5),
+        K::F6 => Some(HotkeyKey::F6),
+        K::F7 => Some(HotkeyKey::F7),
+        K::F8 => Some(HotkeyKey::F8),
+        K::F9 => Some(HotkeyKey::F9),
+        K::F10 => Some(HotkeyKey::F10),
+        K::F11 => Some(HotkeyKey::F11),
+        K::F12 => Some(HotkeyKey::F12),
+        K::Num0 => Some(HotkeyKey::Digit0),
+        K::Num1 => Some(HotkeyKey::Digit1),
+        K::Num2 => Some(HotkeyKey::Digit2),
+        K::Num3 => Some(HotkeyKey::Digit3),
+        K::Num4 => Some(HotkeyKey::Digit4),
+        K::Num5 => Some(HotkeyKey::Digit5),
+        K::Num6 => Some(HotkeyKey::Digit6),
+        K::Num7 => Some(HotkeyKey::Digit7),
+        K::Num8 => Some(HotkeyKey::Digit8),
+        K::Num9 => Some(HotkeyKey::Digit9),
+        K::A => Some(HotkeyKey::A),
+        K::B => Some(HotkeyKey::B),
+        K::C => Some(HotkeyKey::C),
+        K::D => Some(HotkeyKey::D),
+        K::E => Some(HotkeyKey::E),
+        K::F => Some(HotkeyKey::F),
+        K::G => Some(HotkeyKey::G),
+        K::H => Some(HotkeyKey::H),
+        K::I => Some(HotkeyKey::I),
+        K::J => Some(HotkeyKey::J),
+        K::K => Some(HotkeyKey::K),
+        K::L => Some(HotkeyKey::L),
+        K::M => Some(HotkeyKey::M),
+        K::N => Some(HotkeyKey::N),
+        K::O => Some(HotkeyKey::O),
+        K::P => Some(HotkeyKey::P),
+        K::Q => Some(HotkeyKey::Q),
+        K::R => Some(HotkeyKey::R),
+        K::S => Some(HotkeyKey::S),
+        K::T => Some(HotkeyKey::T),
+        K::U => Some(HotkeyKey::U),
+        K::V => Some(HotkeyKey::V),
+        K::W => Some(HotkeyKey::W),
+        K::X => Some(HotkeyKey::X),
+        K::Y => Some(HotkeyKey::Y),
+        K::Z => Some(HotkeyKey::Z),
+        _ => None,
+    }
+}
+
+/// Модификаторы egui → [`Modifier`] в каноническом порядке (Ctrl, Shift, Alt, Win).
+/// Win берётся из `mac_cmd`: на Windows `cmd` зеркалит `ctrl`.
+pub(super) fn hotkey_modifiers_from_egui(modifiers: egui::Modifiers) -> Vec<Modifier> {
+    let mut result = Vec::new();
+    if modifiers.ctrl {
+        result.push(Modifier::Ctrl);
+    }
+    if modifiers.shift {
+        result.push(Modifier::Shift);
+    }
+    if modifiers.alt {
+        result.push(Modifier::Alt);
+    }
+    if modifiers.mac_cmd {
+        result.push(Modifier::Win);
+    }
+    result
+}
+
+/// Разбивает подпись сочетания на части для [`kbd_combo`]
+/// («Ctrl+Shift+F12» → ["Ctrl", "Shift", "F12"]).
+pub(super) fn combo_parts(label: &str) -> Vec<&str> {
+    label.split('+').map(str::trim).filter(|part| !part.is_empty()).collect()
+}
+
 /// Чекбоксы модификаторов сочетания: не больше трёх и без повторов.
 fn draw_modifier_checkboxes(ui: &mut egui::Ui, modifiers: &mut Vec<Modifier>, changed: &mut bool) {
     ui.horizontal(|ui| {
@@ -475,7 +597,139 @@ fn format_check_actions(actions: &[Action]) -> String {
     rendered
 }
 
+/// Карточка-метрика обзора: заголовок, крупное значение и заметка.
+/// Возвращает отклик и прямоугольник карточки (для оверлейных кнопок).
+fn stat_card(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    sense: egui::Sense,
+    title: &str,
+    value: &str,
+    value_color: egui::Color32,
+    note: Option<&str>,
+) -> (egui::Response, egui::Rect) {
+    let t = tokens(ui.visuals().dark_mode);
+    let (rect, response) = ui.allocate_at_least(size, sense);
+    let stroke = if response.hovered() {
+        egui::Stroke::new(1.5_f32, t.accent)
+    } else {
+        egui::Stroke::new(1.0_f32, t.border)
+    };
+    ui.painter()
+        .rect(rect, egui::Rounding::same(10.0), t.surface, stroke);
+    ui.painter().text(
+        egui::pos2(rect.left() + 12.0, rect.top() + 8.0),
+        egui::Align2::LEFT_TOP,
+        title,
+        egui::FontId::proportional(12.5),
+        t.text_secondary,
+    );
+    ui.painter().text(
+        egui::pos2(rect.left() + 12.0, rect.top() + 26.0),
+        egui::Align2::LEFT_TOP,
+        value,
+        semibold(16.0),
+        value_color,
+    );
+    if let Some(note) = note {
+        ui.painter().text(
+            egui::pos2(rect.left() + 12.0, rect.bottom() - 8.0),
+            egui::Align2::LEFT_BOTTOM,
+            note,
+            egui::FontId::proportional(11.5),
+            t.text_muted,
+        );
+    }
+    (response, rect)
+}
+
 impl super::GuiApp {
+    /// Кнопка записи сочетания: «● Записать…» либо акцентная «Нажмите
+    /// клавиши… (Esc — отмена)», пока идёт запись. Повторный клик отменяет.
+    pub(super) fn draw_recorder_button(&mut self, ui: &mut egui::Ui, target: RecorderTarget) {
+        if self.recorder == Some(target) {
+            let t = tokens(ui.visuals().dark_mode);
+            let button = egui::Button::new(
+                egui::RichText::new("● Нажмите клавиши… (Esc — отмена)")
+                    .font(semibold(13.0))
+                    .color(t.on_accent),
+            )
+            .fill(t.accent_fill);
+            if ui.add(button).clicked() {
+                self.recorder = None;
+            }
+        } else if ui
+            .button("● Записать…")
+            .on_hover_text("Нажмите сочетание клавиш")
+            .clicked()
+        {
+            self.recorder = Some(target);
+        }
+    }
+
+    /// Записывает захваченное сочетание в цель рекордера.
+    pub(super) fn apply_recorder_result(
+        &mut self,
+        target: RecorderTarget,
+        modifiers: Vec<Modifier>,
+        key: HotkeyKey,
+    ) {
+        let label = hotkey_label(&modifiers, key);
+        match target {
+            RecorderTarget::Toggle => {
+                self.state.push_history();
+                self.state.config.settings.toggle_hotkey = label.clone();
+                self.state.set_status((true, format!("Горячая клавиша: {label}")));
+            }
+            RecorderTarget::ExtraKeys(index) => {
+                self.state.push_history();
+                if let Some(extra) = self.state.config.extra_remappings.get_mut(index) {
+                    extra.keys = label.clone();
+                }
+                self.state.set_status((true, format!("Дополнительное сочетание: {label}")));
+            }
+            RecorderTarget::Draft { owner, step } => match owner {
+                DraftOwner::Key(key_id) => {
+                    let slot = super::AppState::draft_slot(key_id);
+                    if let Some(draft) = self.state.drafts[slot].as_mut() {
+                        match step {
+                            None => {
+                                draft.hotkey_modifiers = modifiers;
+                                draft.hotkey_key = key;
+                            }
+                            Some(index) => {
+                                if let Some(step) = draft.steps.get_mut(index) {
+                                    step.step_modifiers = modifiers;
+                                    step.step_key = key;
+                                }
+                            }
+                        }
+                    }
+                    self.state.apply_draft(key_id);
+                }
+                DraftOwner::Extra(index) => {
+                    if let Some(draft) = self.state.extra_drafts.get_mut(index) {
+                        if let Some(draft) = draft.as_mut() {
+                            match step {
+                                None => {
+                                    draft.hotkey_modifiers = modifiers;
+                                    draft.hotkey_key = key;
+                                }
+                                Some(step_index) => {
+                                    if let Some(step) = draft.steps.get_mut(step_index) {
+                                        step.step_modifiers = modifiers;
+                                        step.step_key = key;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    self.state.apply_extra_draft(index);
+                }
+            },
+        }
+    }
+
     fn draw_key_editor(&mut self, ui: &mut egui::Ui, key: KeyId) -> Option<PreviewContent> {
         // Чекбокс «Клавиша включена» рисуется до захвата черновика: снятие
         // не удаляет назначение, а лишь добавляет клавишу в `disabled_keys`.
@@ -490,7 +744,8 @@ impl super::GuiApp {
         // Черновик клонируется из состояния: общий редактор получает его
         // отдельным параметром и не конфликтует с заимствованием self.state.
         let mut draft = self.state.draft_mut(key).clone();
-        let (changed, preview) = self.draw_action_editor(ui, &mut draft);
+        let (changed, preview) =
+            self.draw_action_editor(ui, &mut draft, DraftOwner::Key(key));
         let slot = super::AppState::draft_slot(key);
         self.state.drafts[slot] = Some(draft);
 
@@ -515,6 +770,7 @@ impl super::GuiApp {
         &mut self,
         ui: &mut egui::Ui,
         draft: &mut KeyDraft,
+        owner: DraftOwner,
     ) -> (bool, Option<PreviewContent>) {
         let mut changed = false;
         let mut preview: Option<PreviewContent> = None;
@@ -554,7 +810,13 @@ impl super::GuiApp {
                 }
                 ActionType::Text => {
                     ui.label("Текст, который вставляется при нажатии:");
-                    if ui.text_edit_multiline(&mut draft.text).changed() {
+                    if ui
+                        .add(
+                            egui::TextEdit::multiline(&mut draft.text)
+                                .desired_width(f32::INFINITY),
+                        )
+                        .changed()
+                    {
                         changed = true;
                     }
                     let lines = draft.text.lines().count();
@@ -568,6 +830,15 @@ impl super::GuiApp {
                         ui,
                         "Можно использовать подстановки: %DATE%, %TIME%, %CLIPBOARD%, %SELECTION% (выделенный текст), формат на месте: %DATE:%d.%m.%Y%.",
                     );
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for token in ["%DATE%", "%TIME%", "%CLIPBOARD%", "%SELECTION%"] {
+                            if token_chip(ui, token).clicked() {
+                                draft.text.push_str(token);
+                                changed = true;
+                            }
+                        }
+                    });
                     if !draft.text.trim().is_empty() {
                         preview = Some(PreviewContent::Text(draft.text.clone()));
                     }
@@ -591,24 +862,55 @@ impl super::GuiApp {
                         .map(|(index, _)| index)
                         .collect();
                     if matched.is_empty() {
-                        muted(ui, "Ничего не найдено");
+                        empty_state(
+                            ui,
+                            "○",
+                            "Ничего не найдено",
+                            "Измените запрос или введите символ по коду.",
+                        );
                     } else {
-                        ui.add_space(2.0);
-                        ui.horizontal_wrapped(|ui| {
-                            for index in matched {
-                                let item = &special_chars::CATALOG[index];
-                                let button =
-                                    egui::Button::new(egui::RichText::new(item.value).size(20.0))
-                                        .min_size(egui::vec2(44.0, 36.0));
-                                let response = ui.add(button)
-                                    .on_hover_text(format!("{} · {}", item.name, item.code));
-                                if response.clicked() {
-                                    draft.special_value = item.value.to_string();
-                                    draft.special_index = index;
-                                    changed = true;
-                                }
+                        let t = tokens(ui.visuals().dark_mode);
+                        let selected_value = draft.special_value.clone();
+                        for category in special_chars::CATEGORIES {
+                            // При поиске категории без совпадений пропускаются.
+                            let category_indices: Vec<usize> = matched
+                                .iter()
+                                .copied()
+                                .filter(|index| special_chars::CATALOG[*index].category == *category)
+                                .collect();
+                            if category_indices.is_empty() {
+                                continue;
                             }
-                        });
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(*category)
+                                    .font(semibold(12.5))
+                                    .color(t.text_secondary),
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                for index in category_indices {
+                                    let item = &special_chars::CATALOG[index];
+                                    let mut button = egui::Button::new(
+                                        egui::RichText::new(item.value).size(20.0),
+                                    )
+                                    .min_size(egui::vec2(44.0, 36.0));
+                                    // Выбранный символ подсвечен акцентом.
+                                    if selected_value == item.value {
+                                        button = button
+                                            .fill(t.selection_bg)
+                                            .stroke(egui::Stroke::new(1.5_f32, t.accent));
+                                    }
+                                    let response = ui
+                                        .add(button)
+                                        .on_hover_text(format!("{} · {}", item.name, item.code));
+                                    if response.clicked() {
+                                        draft.special_value = item.value.to_string();
+                                        draft.special_index = index;
+                                        changed = true;
+                                    }
+                                }
+                            });
+                        }
                     }
 
                     ui.add_space(6.0);
@@ -707,9 +1009,21 @@ impl super::GuiApp {
                     let total_steps = draft.steps.len();
                     let mut step_action: Option<(usize, StepMove)> = None;
 
+                    if draft.steps.is_empty() {
+                        empty_state(
+                            ui,
+                            "≡",
+                            "Нет шагов",
+                            "Добавьте первое действие: текст, спецсимвол, дату, клавишу или паузу.",
+                        );
+                    }
+
                     for (index, step) in draft.steps.iter_mut().enumerate() {
+                        if index > 0 {
+                            ui.add_space(8.0);
+                        }
                         ui.push_id(index, |ui| {
-                            ui.group(|ui| {
+                            subcard(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     egui::ComboBox::from_id_source(format!("step_kind_{index}"))
                                         .selected_text(step.kind.title())
@@ -752,7 +1066,13 @@ impl super::GuiApp {
 
                                 match step.kind {
                                     StepKind::Text => {
-                                        if ui.text_edit_multiline(&mut step.text).changed() {
+                                        if ui
+                                            .add(
+                                                egui::TextEdit::multiline(&mut step.text)
+                                                    .desired_width(f32::INFINITY),
+                                            )
+                                            .changed()
+                                        {
                                             changed = true;
                                         }
                                     }
@@ -820,6 +1140,15 @@ impl super::GuiApp {
                                             &mut changed,
                                             &format!("step_hotkey_key_{index}"),
                                         );
+                                        let combo = hotkey_label(&step.step_modifiers, step.step_key);
+                                        kbd_combo(ui, &combo_parts(&combo));
+                                        self.draw_recorder_button(
+                                            ui,
+                                            RecorderTarget::Draft {
+                                                owner,
+                                                step: Some(index),
+                                            },
+                                        );
                                     }
                                     StepKind::Delay => {
                                         let mut ms = step.delay_ms as i64;
@@ -871,10 +1200,15 @@ impl super::GuiApp {
                     ui.label("Сочетание клавиш вместо нажатия самой клавиши (модификаторы необязательны):");
                     draw_modifier_checkboxes(ui, &mut draft.hotkey_modifiers, &mut changed);
                     draw_key_combo(ui, &mut draft.hotkey_key, &mut changed, "hotkey_key");
-                    info_label(
+                    let combo = hotkey_label(&draft.hotkey_modifiers, draft.hotkey_key);
+                    ui.add_space(2.0);
+                    kbd_combo(ui, &combo_parts(&combo));
+                    ui.add_space(2.0);
+                    self.draw_recorder_button(
                         ui,
-                        format!("Предпросмотр: {}", hotkey_label(&draft.hotkey_modifiers, draft.hotkey_key)),
+                        RecorderTarget::Draft { owner, step: None },
                     );
+                    info_label(ui, format!("Предпросмотр: {combo}"));
                 }
                 ActionType::Launch => {
                     // Путь вне UTF-8 нельзя сохранить в JSON-конфигурацию:
@@ -985,6 +1319,8 @@ impl super::GuiApp {
                 extra.keys = buffer;
             }
         }
+        ui.add_space(2.0);
+        self.draw_recorder_button(ui, RecorderTarget::ExtraKeys(index));
         hint(ui, "Например: Ctrl+Alt+K");
 
         match self.state.config.extra_trigger_error(index) {
@@ -999,7 +1335,8 @@ impl super::GuiApp {
                     .get(index)
                     .and_then(|extra| crate::hotkey::parse_hotkey(&extra.keys).ok())
                 {
-                    muted(ui, format!("Срабатывает: {}", spec.canonical_label()));
+                    let label = spec.canonical_label();
+                    kbd_combo(ui, &combo_parts(&label));
                     if crate::hotkey::is_common_combo(&spec) {
                         warning_label(
                             ui,
@@ -1015,7 +1352,8 @@ impl super::GuiApp {
         );
 
         let mut draft = self.state.extra_draft_mut(index).clone();
-        let (changed, preview) = self.draw_action_editor(ui, &mut draft);
+        let (changed, preview) =
+            self.draw_action_editor(ui, &mut draft, DraftOwner::Extra(index));
         self.state.extra_drafts[index] = Some(draft);
         if changed {
             self.state.apply_extra_draft(index);
@@ -1067,73 +1405,244 @@ impl super::GuiApp {
         }
     }
 
-    /// Домашний обзор: метрики, сетка кейкапов и следующий шаг.
+    /// Домашний обзор: карточки-метрики, ряд кейкапов F1–F12, легенда
+    /// цветов, дополнительные сочетания, правила профилей и шпаргалка
+    /// горячих клавиш.
     pub(super) fn draw_overview(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Обзор");
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!(
-                "Клавиш настроено: {} из {}",
-                self.state.config.remappings.len(),
-                KeyId::ALL.len()
-            ));
-            ui.separator();
-            ui.label(format!("Автозамен: {}", self.state.config.hotstrings.len()));
-            ui.separator();
-            ui.label(format!(
-                "Целевых процессов: {}",
-                self.state.config.target_processes.len()
-            ));
-            ui.separator();
-            ui.label(if self.state.autostart {
-                "Автозапуск: включён"
-            } else {
-                "Автозапуск: выключен"
-            });
-            ui.separator();
-            if crate::single_instance::is_running() {
-                success_label(ui, "Перехват: запущен");
-            } else {
-                ui.label("Перехват: остановлен");
-            }
-        });
-        ui.add_space(10.0);
+        // Снимок данных: обработчики кликов ниже уже меняют `self`.
+        let (configured, disabled_count, hotstring_count, target_count, excluded_count, running, autostart, first_free) = {
+            let config = &self.state.config;
+            (
+                config.remappings.len(),
+                config.settings.disabled_keys.len(),
+                config.hotstrings.len(),
+                config.target_processes.len(),
+                config.excluded_processes.len(),
+                crate::single_instance::is_running(),
+                self.state.autostart,
+                KeyId::ALL
+                    .iter()
+                    .find(|key| !config.remappings.contains_key(key))
+                    .copied(),
+            )
+        };
+        let extras: Vec<String> = self
+            .state
+            .config
+            .extra_remappings
+            .iter()
+            .map(|extra| extra.keys.clone())
+            .collect();
+        let rules: Vec<(String, String)> = self
+            .state
+            .config
+            .settings
+            .profile_rules
+            .iter()
+            .map(|rule| (rule.process.describe(), rule.profile.clone()))
+            .collect();
+        // Подсказка показывает настроенную горячую клавишу, а не зашитую.
+        let toggle_label = crate::hotkey::parse_hotkey(self.state.config.settings.toggle_hotkey.trim())
+            .map(|spec| spec.label())
+            .unwrap_or_else(|_| self.state.config.settings.toggle_hotkey.clone());
 
-        ui.horizontal_wrapped(|ui| {
-            for key in KeyId::ALL {
-                let remapping = self.state.config.remappings.get(&key);
-                if keycap(ui, key, remapping, false).clicked() {
-                    self.state.selected = Some(Target::Key(key));
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.heading("Обзор всех клавиш");
+            ui.add_space(8.0);
+
+            // Ряд из четырёх кликабельных карточек-метрик.
+            ui.horizontal(|ui| {
+                let card_width = (ui.available_width() - 24.0) / 4.0;
+                let card_size = egui::vec2(card_width, 78.0);
+                let t = tokens(ui.visuals().dark_mode);
+                let disabled_note = match (disabled_count > 0, autostart) {
+                    (true, false) => Some(format!("Отключено: {disabled_count}")),
+                    (false, true) => Some("Автозапуск включён".to_string()),
+                    (true, true) => Some(format!("Отключено: {disabled_count} · Автозапуск")),
+                    (false, false) => None,
+                };
+                let (card1, _) = stat_card(
+                    ui,
+                    card_size,
+                    egui::Sense::click(),
+                    "Клавиши F1–F12",
+                    &format!("{configured} из {}", KeyId::ALL.len()),
+                    t.text,
+                    disabled_note.as_deref(),
+                );
+                if card1.clicked() {
+                    self.state.selected = Some(Target::Key(first_free.unwrap_or(KeyId::F1)));
+                }
+
+                let (card2, _) = stat_card(
+                    ui,
+                    card_size,
+                    egui::Sense::click(),
+                    "Автозамена",
+                    &hotstring_count.to_string(),
+                    t.text,
+                    None,
+                );
+                if card2.clicked() {
+                    self.active_tab = Tab::Hotstrings;
+                }
+
+                let apps_value = if target_count > 0 {
+                    format!("{target_count} фильтров")
+                } else {
+                    "Глобально".to_string()
+                };
+                let excluded_note = (excluded_count > 0).then(|| format!("Исключено: {excluded_count}"));
+                let (card3, _) = stat_card(
+                    ui,
+                    card_size,
+                    egui::Sense::click(),
+                    "Приложения",
+                    &apps_value,
+                    t.text,
+                    excluded_note.as_deref(),
+                );
+                if card3.clicked() {
+                    self.active_tab = Tab::Processes;
+                }
+
+                let (value, value_color) = if running {
+                    ("● Запущен", t.success)
+                } else {
+                    ("● Остановлен", t.text_muted)
+                };
+                let (_, rect4) = stat_card(
+                    ui,
+                    card_size,
+                    egui::Sense::hover(),
+                    "Перехват",
+                    value,
+                    value_color,
+                    None,
+                );
+                if !running {
+                    let btn_rect = egui::Rect::from_min_size(
+                        egui::pos2(rect4.right() - 96.0, rect4.bottom() - 27.0),
+                        egui::vec2(88.0, 22.0),
+                    );
+                    if ui.put(btn_rect, egui::Button::new("▶ Запустить").small()).clicked() {
+                        let path = self.active_path();
+                        let profile = self.current_profile.clone();
+                        self.state.save(&path);
+                        if self.state.status.as_ref().is_some_and(|(ok, _)| *ok) {
+                            if let Err(err) = super::spawn_interception(&path, profile.as_deref()) {
+                                self.state.set_status((false, format!("Ошибка запуска: {err:#}")));
+                            }
+                        }
+                    }
+                }
+            });
+            ui.add_space(14.0);
+
+            // Ряд кейкапов F1–F12: три кластера по четыре клавиши.
+            ui.horizontal_wrapped(|ui| {
+                for (index, key) in KeyId::ALL.iter().enumerate() {
+                    if index > 0 && index % 4 == 0 {
+                        ui.add_space(12.0);
+                    }
+                    let remapping = self.state.config.remappings.get(key);
+                    let enabled = is_key_enabled(*key, &self.state.config.settings.disabled_keys);
+                    if keycap(ui, *key, remapping, false, enabled).clicked() {
+                        self.state.selected = Some(Target::Key(*key));
+                    }
+                }
+            });
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let target = first_free.unwrap_or(KeyId::F1);
+                if primary_button(ui, &format!("Настроить {target}")).clicked() {
+                    self.state.selected = Some(Target::Key(target));
+                }
+                if ui.button("Открыть журнал").clicked() {
+                    self.active_tab = Tab::Log;
+                }
+            });
+
+            // Легенда цветов типов действий.
+            ui.add_space(14.0);
+            ui.horizontal_wrapped(|ui| {
+                let legend = [
+                    ("Текст", ACCENT),
+                    ("Спецсимвол", SYMBOL_STRIP),
+                    ("Дата/время", DATETIME_STRIP),
+                    ("Последовательность", SEQUENCE_STRIP),
+                    ("Сочетание клавиш", HOTKEY_STRIP),
+                    ("Запуск", LAUNCH_STRIP),
+                ];
+                let muted_color = tokens(ui.visuals().dark_mode).text_secondary;
+                for (name, color) in legend {
+                    ui.colored_label(color, "■");
+                    ui.label(egui::RichText::new(name).size(12.5).color(muted_color));
+                    ui.add_space(8.0);
+                }
+            });
+
+            if !extras.is_empty() {
+                ui.add_space(14.0);
+                ui.label(egui::RichText::new("Дополнительные сочетания").font(semibold(14.0)));
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    for keys in &extras {
+                        match crate::hotkey::parse_hotkey(keys) {
+                            Ok(spec) => kbd_combo(ui, &combo_parts(&spec.canonical_label())),
+                            Err(_) => {
+                                let label = if keys.trim().is_empty() {
+                                    "Новое сочетание".to_string()
+                                } else {
+                                    keys.clone()
+                                };
+                                muted(ui, label);
+                            }
+                        }
+                        ui.add_space(6.0);
+                    }
+                });
+            }
+
+            if !rules.is_empty() {
+                ui.add_space(14.0);
+                ui.label(egui::RichText::new("Правила профилей").font(semibold(14.0)));
+                ui.add_space(2.0);
+                for (process, profile) in &rules {
+                    ui.label(format!("{process} → профиль «{profile}»"));
                 }
             }
-        });
 
-        let first_free = KeyId::ALL
-            .iter()
-            .find(|key| !self.state.config.remappings.contains_key(key))
-            .copied();
-        let target = first_free.unwrap_or(KeyId::F1);
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            if primary_button(ui, &format!("Настроить {target}")).clicked() {
-                self.state.selected = Some(Target::Key(target));
-            }
-            if ui.button("Открыть журнал").clicked() {
-                self.active_tab = Tab::Log;
-            }
+            // Шпаргалка горячих клавиш.
+            ui.add_space(14.0);
+            ui.label(egui::RichText::new("Горячие клавиши").font(semibold(14.0)));
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                let secondary = tokens(ui.visuals().dark_mode).text_secondary;
+                let caption = |ui: &mut egui::Ui, text: &str| {
+                    ui.label(egui::RichText::new(text).size(12.5).color(secondary));
+                    ui.add_space(8.0);
+                };
+                kbd_combo(ui, &combo_parts(&toggle_label));
+                caption(ui, "перехват вкл/выкл");
+                kbd_combo(ui, &["Ctrl", "S"]);
+                caption(ui, "сохранить");
+                kbd_combo(ui, &["Ctrl", "Z"]);
+                caption(ui, "отменить");
+                kbd_combo(ui, &["Ctrl", "Shift", "Z"]);
+                caption(ui, "повторить");
+                kbd_combo(ui, &["Ctrl", "="]);
+                ui.label(egui::RichText::new("масштаб").size(12.5).color(secondary));
+                ui.add_space(4.0);
+                kbd_combo(ui, &["Ctrl", "-"]);
+                ui.label(egui::RichText::new("масштаб").size(12.5).color(secondary));
+                ui.add_space(4.0);
+                kbd_combo(ui, &["Ctrl", "0"]);
+                ui.label(egui::RichText::new("100%").size(12.5).color(secondary));
+            });
+            ui.add_space(8.0);
         });
-        ui.add_space(12.0);
-        // Подсказка показывает настроенную горячую клавишу, а не зашитую.
-        let toggle_label =
-            crate::hotkey::parse_hotkey(self.state.config.settings.toggle_hotkey.trim())
-                .map(|spec| spec.label())
-                .unwrap_or_else(|_| self.state.config.settings.toggle_hotkey.clone());
-        hint(
-            ui,
-            format!(
-                "{toggle_label} — включить/выключить перехват во время работы программы.\nCtrl+S — сохранить конфигурацию. Ctrl+Z / Ctrl+Shift+Z — отмена и повтор.\nCtrl+= / Ctrl+- / Ctrl+0 — масштаб интерфейса (80–160%)."
-            ),
-        );
     }
 
     /// Карточка «Предпросмотр» внизу вкладки «Клавиша».
@@ -1300,5 +1809,132 @@ impl super::GuiApp {
                     .set_status((false, format!("Не удалось проверить {key}: {err:#}")));
             }
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn egui_keys_map_to_hotkey_keys() {
+        assert_eq!(hotkey_key_from_egui(egui::Key::F12), Some(HotkeyKey::F12));
+        assert_eq!(hotkey_key_from_egui(egui::Key::K), Some(HotkeyKey::K));
+        assert_eq!(hotkey_key_from_egui(egui::Key::Num7), Some(HotkeyKey::Digit7));
+        assert_eq!(hotkey_key_from_egui(egui::Key::ArrowUp), Some(HotkeyKey::Up));
+        assert_eq!(hotkey_key_from_egui(egui::Key::PageDown), Some(HotkeyKey::PageDown));
+        assert_eq!(hotkey_key_from_egui(egui::Key::Enter), Some(HotkeyKey::Enter));
+        assert_eq!(hotkey_key_from_egui(egui::Key::Space), Some(HotkeyKey::Space));
+        assert_eq!(hotkey_key_from_egui(egui::Key::Delete), Some(HotkeyKey::Delete));
+        // Пунктуация и неподдерживаемые клавиши не входят в сочетания.
+        assert_eq!(hotkey_key_from_egui(egui::Key::Comma), None);
+        assert_eq!(hotkey_key_from_egui(egui::Key::Minus), None);
+        assert_eq!(hotkey_key_from_egui(egui::Key::Copy), None);
+    }
+
+    #[test]
+    fn function_keys_map_in_order() {
+        let egui_keys = [
+            egui::Key::F1,
+            egui::Key::F2,
+            egui::Key::F3,
+            egui::Key::F4,
+            egui::Key::F5,
+            egui::Key::F6,
+            egui::Key::F7,
+            egui::Key::F8,
+            egui::Key::F9,
+            egui::Key::F10,
+            egui::Key::F11,
+            egui::Key::F12,
+        ];
+        let hotkey_keys = [
+            HotkeyKey::F1,
+            HotkeyKey::F2,
+            HotkeyKey::F3,
+            HotkeyKey::F4,
+            HotkeyKey::F5,
+            HotkeyKey::F6,
+            HotkeyKey::F7,
+            HotkeyKey::F8,
+            HotkeyKey::F9,
+            HotkeyKey::F10,
+            HotkeyKey::F11,
+            HotkeyKey::F12,
+        ];
+        for (egui_key, hotkey_key) in egui_keys.iter().zip(hotkey_keys) {
+            assert_eq!(hotkey_key_from_egui(*egui_key), Some(hotkey_key));
+        }
+    }
+
+    #[test]
+    fn letters_and_digits_map_to_hotkey_keys() {
+        let letters_egui = [
+            egui::Key::A, egui::Key::B, egui::Key::C, egui::Key::D, egui::Key::E, egui::Key::F,
+            egui::Key::G, egui::Key::H, egui::Key::I, egui::Key::J, egui::Key::K, egui::Key::L,
+            egui::Key::M, egui::Key::N, egui::Key::O, egui::Key::P, egui::Key::Q, egui::Key::R,
+            egui::Key::S, egui::Key::T, egui::Key::U, egui::Key::V, egui::Key::W, egui::Key::X,
+            egui::Key::Y, egui::Key::Z,
+        ];
+        let letters_hotkey = [
+            HotkeyKey::A, HotkeyKey::B, HotkeyKey::C, HotkeyKey::D, HotkeyKey::E, HotkeyKey::F,
+            HotkeyKey::G, HotkeyKey::H, HotkeyKey::I, HotkeyKey::J, HotkeyKey::K, HotkeyKey::L,
+            HotkeyKey::M, HotkeyKey::N, HotkeyKey::O, HotkeyKey::P, HotkeyKey::Q, HotkeyKey::R,
+            HotkeyKey::S, HotkeyKey::T, HotkeyKey::U, HotkeyKey::V, HotkeyKey::W, HotkeyKey::X,
+            HotkeyKey::Y, HotkeyKey::Z,
+        ];
+        for (egui_key, hotkey_key) in letters_egui.iter().zip(letters_hotkey) {
+            assert_eq!(hotkey_key_from_egui(*egui_key), Some(hotkey_key));
+        }
+        let digits_egui = [
+            egui::Key::Num0,
+            egui::Key::Num1,
+            egui::Key::Num2,
+            egui::Key::Num3,
+            egui::Key::Num4,
+            egui::Key::Num5,
+            egui::Key::Num6,
+            egui::Key::Num7,
+            egui::Key::Num8,
+            egui::Key::Num9,
+        ];
+        let digits_hotkey = [
+            HotkeyKey::Digit0,
+            HotkeyKey::Digit1,
+            HotkeyKey::Digit2,
+            HotkeyKey::Digit3,
+            HotkeyKey::Digit4,
+            HotkeyKey::Digit5,
+            HotkeyKey::Digit6,
+            HotkeyKey::Digit7,
+            HotkeyKey::Digit8,
+            HotkeyKey::Digit9,
+        ];
+        for (egui_key, hotkey_key) in digits_egui.iter().zip(digits_hotkey) {
+            assert_eq!(hotkey_key_from_egui(*egui_key), Some(hotkey_key));
+        }
+    }
+
+    #[test]
+    fn modifiers_map_in_canonical_order() {
+        let all = egui::Modifiers {
+            alt: true,
+            ctrl: true,
+            shift: true,
+            mac_cmd: true,
+            command: true,
+        };
+        assert_eq!(
+            hotkey_modifiers_from_egui(all),
+            vec![Modifier::Ctrl, Modifier::Shift, Modifier::Alt, Modifier::Win]
+        );
+        let none = egui::Modifiers::default();
+        assert!(hotkey_modifiers_from_egui(none).is_empty());
+    }
+
+    #[test]
+    fn combo_parts_splits_label() {
+        assert_eq!(combo_parts("Ctrl+Shift+F12"), vec!["Ctrl", "Shift", "F12"]);
+        assert_eq!(combo_parts(" Tab "), vec!["Tab"]);
+        assert!(combo_parts("").is_empty());
     }
 }

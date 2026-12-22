@@ -11,10 +11,12 @@ mod settings;
 
 use eframe::egui;
 
-use crate::config::{Config, ExtraRemapping, KeyId, LoadOutcome, Remapping};
+use crate::config::{
+    is_key_enabled, Config, ExtraRemapping, HotkeyKey, KeyId, LoadOutcome, Modifier, Remapping,
+};
 use crate::ui_style::{
-    apply_theme, card, hint, keycap, muted, primary_button, remapping_badge, semibold,
-    success_label, tokens, warning_label,
+    apply_theme, card, danger_button, extra_keycap, hint, keycap, primary_button, semibold,
+    tokens,
 };
 
 /// Активная вкладка центральной панели.
@@ -79,14 +81,180 @@ enum PendingDelete {
     Extra(usize),
 }
 
-/// Обрезает длинную подпись с многоточием (для узкой боковой панели).
-fn ellipsize(text: &str, max: usize) -> String {
+/// Обрезает строку по середине с многоточием: длинные пути в статус-баре
+/// не должны растягивать панель, а начало и конец пути остаются видны.
+fn truncate_middle(text: &str, max: usize) -> String {
     let count = text.chars().count();
-    if count <= max {
-        text.to_string()
-    } else {
-        format!("{}…", text.chars().take(max.saturating_sub(1)).collect::<String>())
+    if count <= max || max < 3 {
+        return text.to_string();
     }
+    let head = max.div_ceil(2);
+    let tail = max - head - 1;
+    format!(
+        "{}…{}",
+        text.chars().take(head).collect::<String>(),
+        text.chars().skip(count - tail).collect::<String>()
+    )
+}
+
+/// Открывает папку файла в проводнике Windows.
+fn open_folder_in_explorer(path: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        use std::process::Command;
+        let folder = path.parent().unwrap_or(path);
+        // Explorer возвращает ненулевой код даже при успехе — игнорируем.
+        let _ = Command::new("explorer").arg(folder).spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+    }
+}
+
+/// Пилюля статуса в статус-баре: цветная точка и текст в рамке.
+fn status_pill(ui: &mut egui::Ui, dot_color: egui::Color32, text: &str) {
+    let t = tokens(ui.visuals().dark_mode);
+    egui::Frame::none()
+        .fill(t.surface_alt)
+        .rounding(egui::Rounding::same(999.0))
+        .inner_margin(egui::Margin::symmetric(8.0, 2.0))
+        .stroke(egui::Stroke::new(1.0_f32, t.border))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.colored_label(dot_color, "●");
+                ui.label(egui::RichText::new(text).size(12.5).color(t.text_secondary));
+            });
+        });
+}
+
+/// Живой счётчик для вкладки навигации: `None` — пилюля не рисуется.
+fn tab_count(config: &Config, tab: Tab) -> Option<usize> {
+    match tab {
+        Tab::Key => {
+            let count = config.remappings.len();
+            (count > 0).then_some(count)
+        }
+        Tab::Hotstrings => {
+            let count = config.hotstrings.len();
+            (count > 0).then_some(count)
+        }
+        Tab::Processes => {
+            let count = config.target_processes.len() + config.excluded_processes.len();
+            (count > 0).then_some(count)
+        }
+        _ => None,
+    }
+}
+
+/// Кнопка вкладки навигации: иконка, заголовок и пилюля счётчика.
+/// Активная подчёркнута акцентной полосой 2.5 px снизу; наведение
+/// подсвечивает фон.
+fn draw_tab_button(
+    ui: &mut egui::Ui,
+    tab: Tab,
+    active: bool,
+    count: Option<usize>,
+) -> egui::Response {
+    let t = tokens(ui.visuals().dark_mode);
+    let text = format!("{} {}", tab.icon(), tab.title());
+    let font = egui::FontId::proportional(14.0);
+    let galley = ui.fonts(|f| f.layout_no_wrap(text.clone(), font.clone(), t.text));
+
+    // Ширина пилюли счётчика: «0»-метки не бывает, но на всякий случай.
+    let pill_text = count.map(|count| count.to_string());
+    let pill_width = match &pill_text {
+        Some(text) => {
+            let pill_galley = ui.fonts(|f| {
+                f.layout_no_wrap(
+                    text.clone(),
+                    egui::FontId::proportional(11.0),
+                    t.text,
+                )
+            });
+            pill_galley.size().x + 12.0
+        }
+        None => 0.0,
+    };
+    let extra = if pill_width > 0.0 { pill_width + 6.0 } else { 0.0 };
+    let width = galley.size().x + 24.0 + extra;
+    let (rect, response) = ui.allocate_at_least(egui::vec2(width, 32.0), egui::Sense::click());
+
+    if active {
+        ui.painter().rect(
+            rect,
+            egui::Rounding::same(6.0),
+            t.selection_bg,
+            egui::Stroke::NONE,
+        );
+        // Акцентная полоса снизу активной вкладки.
+        let bar = egui::Rect::from_min_size(
+            egui::pos2(rect.left(), rect.bottom() - 2.5),
+            egui::vec2(rect.width(), 2.5),
+        );
+        ui.painter().rect_filled(
+            bar,
+            egui::Rounding {
+                nw: 0.0,
+                ne: 0.0,
+                sw: 2.0,
+                se: 2.0,
+            },
+            t.accent,
+        );
+    } else if response.hovered() {
+        ui.painter().rect(
+            rect,
+            egui::Rounding::same(6.0),
+            t.surface_hover,
+            egui::Stroke::NONE,
+        );
+    }
+
+    ui.painter().text(
+        egui::pos2(rect.left() + 12.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        text,
+        font,
+        if active { t.text } else { t.text_secondary },
+    );
+
+    if let Some(pill_text) = pill_text {
+        let pill_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 10.0 - pill_width / 2.0, rect.center().y),
+            egui::vec2(pill_width, 16.0),
+        );
+        ui.painter().rect(
+            pill_rect,
+            egui::Rounding::same(8.0),
+            if active { t.accent } else { t.surface_alt },
+            egui::Stroke::new(1.0_f32, if active { t.accent } else { t.border }),
+        );
+        ui.painter().text(
+            pill_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            pill_text,
+            egui::FontId::proportional(11.0),
+            if active { t.on_accent } else { t.text_muted },
+        );
+    }
+    response
+}
+
+/// Полупрозрачный фон модального окна: гасит клики по панелям
+/// (модальность) и затемняет интерфейс. Рисуется слоем `Middle` —
+/// под окном модального окна, но поверх панелей.
+fn draw_modal_scrim(ctx: &egui::Context, id: &str) {
+    egui::Area::new(egui::Id::new((id, "scrim")))
+        .order(egui::Order::Middle)
+        .fixed_pos(egui::pos2(0.0, 0.0))
+        .show(ctx, |ui| {
+            let rect = ctx.screen_rect();
+            ui.painter()
+                .rect_filled(rect, egui::Rounding::ZERO, egui::Color32::from_black_alpha(110));
+            // Клики по фону гасятся, до панелей не доходят.
+            ui.allocate_rect(rect, egui::Sense::click());
+        });
 }
 
 /// Состояние GUI-приложения.
@@ -149,10 +317,19 @@ impl AppState {
     }
 
     /// Устанавливает сообщение статуса и запоминает время показа
-    /// (через 5 секунд статус автоскрывается).
+    /// (успех автоскрывается через 5 секунд, ошибка — через 12).
     fn set_status(&mut self, status: (bool, String)) {
         self.status = Some(status);
         self.status_shown_at = Some(std::time::Instant::now());
+    }
+
+    /// Сколько времени держать статус: успех — 5 секунд, ошибка — 12,
+    /// чтобы текст ошибки успели прочитать.
+    fn status_duration(&self) -> std::time::Duration {
+        match &self.status {
+            Some((true, _)) => std::time::Duration::from_secs(5),
+            _ => std::time::Duration::from_secs(12),
+        }
     }
 
     /// Есть ли несохранённые изменения: конфигурация отличается от сохранённой
@@ -507,6 +684,11 @@ struct GuiApp {
     check_hotstring_input: String,
     /// Файл импорта, ожидающий подтверждения в окне предпросмотра.
     pending_import: Option<PendingImport>,
+    /// Нативное закрытие окна разрешено (после подтверждения или успешного
+    /// сохранения); `false` — [X] перехватывается при несохранённых правках.
+    allow_close: bool,
+    /// Активная запись горячей клавиши; `None` — записи нет.
+    recorder: Option<keys::RecorderTarget>,
 }
 
 /// Импортируемая конфигурация до подтверждения пользователем.
@@ -541,6 +723,8 @@ impl GuiApp {
             check_receiver: String::new(),
             check_hotstring_input: String::new(),
             pending_import: None,
+            allow_close: false,
+            recorder: None,
         }
     }
 
@@ -549,6 +733,49 @@ impl GuiApp {
         match &self.current_profile {
             Some(name) => Config::profile_path_near(&self.config_path, name),
             None => self.config_path.clone(),
+        }
+    }
+
+    /// Обрабатывает события клавиатуры во время записи: одиночный Esc
+    /// отменяет запись, первое валидное сочетание захватывается.
+    fn process_recorder_input(&mut self, ctx: &egui::Context, target: keys::RecorderTarget) {
+        let mut captured: Option<(Vec<Modifier>, HotkeyKey)> = None;
+        let mut cancel = false;
+        for event in ctx.input(|i| i.events.clone()) {
+            if let egui::Event::Key {
+                key,
+                physical_key,
+                pressed,
+                repeat,
+                modifiers,
+            } = event
+            {
+                if !pressed || repeat {
+                    continue;
+                }
+                let key = physical_key.unwrap_or(key);
+                // Одиночный Esc — отмена записи (сочетание с Esc обычное).
+                if key == egui::Key::Escape
+                    && !modifiers.ctrl
+                    && !modifiers.shift
+                    && !modifiers.alt
+                    && !modifiers.mac_cmd
+                {
+                    cancel = true;
+                    break;
+                }
+                if let Some(hotkey_key) = keys::hotkey_key_from_egui(key) {
+                    captured = Some((keys::hotkey_modifiers_from_egui(modifiers), hotkey_key));
+                    break;
+                }
+            }
+        }
+        if cancel {
+            self.recorder = None;
+            self.state.set_status((true, "Запись горячей клавиши отменена".to_string()));
+        } else if let Some((modifiers, key)) = captured {
+            self.recorder = None;
+            self.apply_recorder_result(target, modifiers, key);
         }
     }
 
@@ -626,13 +853,16 @@ impl GuiApp {
         let mut apply: Option<String> = None;
         let mut cancelled = false;
 
+        draw_modal_scrim(ctx, "profile_dialog");
         egui::Window::new(if save_as {
             "Сохранить как профиль…"
         } else {
             "Новый профиль…"
         })
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .collapsible(false)
         .resizable(false)
+        .movable(false)
         .show(ctx, |ui| {
             ui.label(if save_as {
                 "Сохранить текущую конфигурацию в профиль с именем:"
@@ -640,7 +870,7 @@ impl GuiApp {
                 "Имя нового профиля:"
             });
             ui.add(egui::TextEdit::singleline(&mut buffer));
-            hint(ui, "Например: game");
+            hint(ui, "Например: game. Enter — подтвердить, Esc — отмена.");
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if primary_button(ui, if save_as { "Сохранить" } else { "Создать" }).clicked() {
@@ -650,6 +880,12 @@ impl GuiApp {
                     cancelled = true;
                 }
             });
+            if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+                apply = Some(buffer.clone());
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                cancelled = true;
+            }
         });
 
         if cancelled {
@@ -793,9 +1029,12 @@ impl GuiApp {
         let lines = import_preview_lines(&pending.config, pending.source_version);
         let mut decision: Option<bool> = None;
 
+        draw_modal_scrim(ctx, "import_confirm");
         egui::Window::new("Импорт конфигурации")
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .collapsible(false)
             .resizable(false)
+            .movable(false)
             .show(ctx, |ui| {
                 ui.label(format!("Файл: {path_display}"));
                 ui.add_space(6.0);
@@ -805,7 +1044,7 @@ impl GuiApp {
                 ui.add_space(6.0);
                 hint(
                     ui,
-                    "Текущая конфигурация будет заменена в памяти. Сохранение запишет её на диск; отменить замену можно через Ctrl+Z.",
+                    "Текущая конфигурация будет заменена в памяти. Сохранение запишет её на диск; отменить замену можно через Ctrl+Z. Enter — импортировать, Esc — отмена.",
                 );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -816,6 +1055,12 @@ impl GuiApp {
                         decision = Some(false);
                     }
                 });
+                if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    decision = Some(true);
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    decision = Some(false);
+                }
             });
 
         match decision {
@@ -845,7 +1090,7 @@ impl GuiApp {
 ///
 /// Вызывать `commands::run::execute` прямо из окна нельзя: он блокирует
 /// цикл событий egui до остановки перехвата, и GUI «виснет».
-fn spawn_interception(
+pub(super) fn spawn_interception(
     config_path: &std::path::Path,
     profile: Option<&str>,
 ) -> anyhow::Result<()> {
@@ -921,6 +1166,15 @@ pub(super) fn next_zoom(current: f32, zoom_in: bool, zoom_out: bool, reset: bool
 
 impl eframe::App for GuiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Нативный [X]: при несохранённых изменениях отменяем закрытие
+        // (CancelClose) и показываем подтверждение; чистый конфиг закрывается
+        // без диалога. После подтверждения `allow_close` пропускает Close.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.state.is_dirty()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.state.confirm_close = true;
+        }
+
         // Ctrl+S — быстрое сохранение.
         if ctx.input(|i| i.key_pressed(egui::Key::S) && i.modifiers.command) {
             let path = self.active_path();
@@ -955,68 +1209,20 @@ impl eframe::App for GuiApp {
             ctx.request_repaint();
         }
 
+        // Запись горячей клавиши: пока она идёт, захватываем следующее
+        // нажатие. События ввода сами вызывают перерисовку, поэтому
+        // в простое дополнительных request_repaint не требуется.
+        if let Some(target) = self.recorder {
+            self.process_recorder_input(ctx, target);
+        }
+
         egui::TopBottomPanel::top("top_panel").show(ctx, |ui| {
             let dirty = self.state.is_dirty();
             let interception_running = crate::single_instance::is_running();
-            // Ряд 1: вкладки и главные действия.
+            // Ряд 1: профиль и операции с файлом слева, сохранение справа.
             ui.horizontal(|ui| {
-                for tab in Tab::ALL {
-                    if ui
-                        .selectable_label(
-                            self.active_tab == tab,
-                            format!("{} {}", tab.icon(), tab.title()),
-                        )
-                        .clicked()
-                    {
-                        self.active_tab = tab;
-                    }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Закрыть").clicked() {
-                        if dirty {
-                            self.state.confirm_close = true;
-                        } else {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                    }
-                    let save_label = if dirty { "Сохранить •" } else { "Сохранить" };
-                    if ui.button(save_label).clicked() {
-                        let path = self.active_path();
-                        self.state.save(&path);
-                    }
-                    // Если перехват уже работает, второй экземпляр не стартует
-                    // (защита от двух экземпляров) — кнопка неактивна.
-                    let t = tokens(self.dark);
-                    let launch_button = egui::Button::new(
-                        egui::RichText::new("Сохранить и запустить перехват")
-                            .font(semibold(14.5))
-                            .color(t.on_accent),
-                    )
-                    .fill(t.accent_fill);
-                    let launch = ui.add_enabled(!interception_running, launch_button);
-                    let launch = if interception_running {
-                        launch.on_hover_text(
-                            "Перехват уже запущен — сохранение применится к нему без перезапуска",
-                        )
-                    } else {
-                        launch
-                    };
-                    if launch.clicked() {
-                        let path = self.active_path();
-                        let profile = self.current_profile.clone();
-                        self.state.save(&path);
-                        if self.state.status.as_ref().is_some_and(|(ok, _)| *ok) {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                            if let Err(err) = spawn_interception(&path, profile.as_deref()) {
-                                self.state.set_status((false, format!("Ошибка запуска: {err:#}")));
-                            }
-                        }
-                    }
-                });
-            });
-            ui.add_space(2.0);
-            // Ряд 2: профиль и операции с файлом.
-            ui.horizontal(|ui| {
+                let t = tokens(self.dark);
+                ui.label(egui::RichText::new("Профиль:").color(t.text_secondary));
                 let profiles = Config::list_profiles_near(&self.config_path);
                 let mut profile_label = self
                     .current_profile
@@ -1045,7 +1251,7 @@ impl eframe::App for GuiApp {
                 if let Some(pick) = picked {
                     self.switch_profile(pick);
                 }
-                if ui.button("Новый профиль…").clicked() {
+                if ui.button("+ Новый…").on_hover_text("Создать новый профиль").clicked() {
                     if self.state.is_dirty() {
                         self.state.set_status((
                             false,
@@ -1056,36 +1262,149 @@ impl eframe::App for GuiApp {
                         self.profile_dialog_save_as = false;
                     }
                 }
-                if ui.button("Сохранить как профиль…").clicked() {
+                if ui
+                    .button("Сохранить как…")
+                    .on_hover_text("Сохранить текущую конфигурацию в профиль")
+                    .clicked()
+                {
                     self.profile_dialog = Some(String::new());
                     self.profile_dialog_save_as = true;
                 }
+                if ui
+                    .button("Импорт…")
+                    .on_hover_text("Заменить конфигурацию из файла")
+                    .clicked()
+                {
+                    self.import_from_dialog();
+                }
+                if ui
+                    .button("Экспорт…")
+                    .on_hover_text("Выгрузить конфигурацию в файл")
+                    .clicked()
+                {
+                    self.export_current();
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Экспорт…").clicked() {
-                        self.export_current();
+                    // RTL: первым добавленным уходит вправо — главная кнопка.
+                    if interception_running {
+                        // Компактная пилюля: второй экземпляр не стартует
+                        // (защита от двух экземпляров), а сохранение
+                        // применится к работающему перехвату.
+                        egui::Frame::none()
+                            .fill(t.surface_alt)
+                            .rounding(egui::Rounding::same(999.0))
+                            .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+                            .stroke(egui::Stroke::new(1.0_f32, t.border))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.colored_label(t.success, "●");
+                                    ui.label(
+                                        egui::RichText::new("Перехват активен")
+                                            .size(12.5)
+                                            .color(t.text_secondary),
+                                    );
+                                });
+                            });
+                    } else {
+                        let launch = primary_button(ui, "▶ Сохранить и запустить");
+                        let launch = launch.on_hover_text(
+                            "Сохранить конфигурацию и запустить перехват",
+                        );
+                        if launch.clicked() {
+                            self.allow_close = true;
+                            let path = self.active_path();
+                            let profile = self.current_profile.clone();
+                            self.state.save(&path);
+                            if self.state.status.as_ref().is_some_and(|(ok, _)| *ok) {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                if let Err(err) = spawn_interception(&path, profile.as_deref()) {
+                                    self.state.set_status((false, format!("Ошибка запуска: {err:#}")));
+                                }
+                            }
+                        }
                     }
-                    if ui.button("Импорт…").clicked() {
-                        self.import_from_dialog();
+                    let save_label = if dirty { "Сохранить •" } else { "Сохранить" };
+                    if ui
+                        .button(save_label)
+                        .on_hover_text("Сохранить конфигурацию (Ctrl+S)")
+                        .clicked()
+                    {
+                        let path = self.active_path();
+                        self.state.save(&path);
                     }
                 });
+            });
+            ui.add_space(2.0);
+            ui.separator();
+            // Ряд 2: навигация по вкладкам с живыми счётчиками.
+            ui.horizontal(|ui| {
+                for tab in Tab::ALL {
+                    let count = tab_count(&self.state.config, tab);
+                    if draw_tab_button(ui, tab, self.active_tab == tab, count).clicked() {
+                        self.active_tab = tab;
+                    }
+                }
             });
         });
 
         egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
+                let t = tokens(self.dark);
+                // Слева: пилюли статуса, отмена/повтор и масштаб.
                 if crate::single_instance::is_running() {
-                    success_label(ui, "●");
-                    ui.label("Перехват: запущен");
+                    status_pill(ui, t.success, "Перехват: запущен");
                 } else {
-                    muted(ui, "●");
-                    ui.label("Перехват: остановлен");
+                    status_pill(ui, t.text_muted, "Перехват: остановлен");
                 }
                 if self.state.is_dirty() {
-                    warning_label(ui, "●");
-                    ui.label("Есть несохранённые изменения");
+                    status_pill(ui, t.warning, "Не сохранено");
                 }
+                let undo = ui.add_enabled(
+                    !self.state.history.is_empty(),
+                    egui::Button::new(egui::RichText::new("↶").size(14.0)),
+                );
+                if undo.on_hover_text("Отменить (Ctrl+Z)").clicked() {
+                    self.state.undo();
+                }
+                let redo = ui.add_enabled(
+                    !self.state.redo.is_empty(),
+                    egui::Button::new(egui::RichText::new("↷").size(14.0)),
+                );
+                if redo.on_hover_text("Повторить (Ctrl+Shift+Z)").clicked() {
+                    self.state.redo();
+                }
+                // Кликабельный значок масштаба: сброс до 100% в один клик.
+                let zoom = ctx.zoom_factor();
+                if (zoom - 1.0).abs() > 0.01 {
+                    let percent = format!("{:.0}%", zoom * 100.0);
+                    let zoom_button = ui
+                        .button(egui::RichText::new(percent).size(12.0))
+                        .on_hover_text("Сбросить масштаб до 100% (Ctrl+0)");
+                    if zoom_button.clicked() {
+                        ctx.set_zoom_factor(1.0);
+                    }
+                }
+                // Справа: путь файла — середина обрезана, полный путь в
+                // подсказке, клик открывает папку в проводнике.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    muted(ui, format!("Файл: {}", self.active_path().display()));
+                    let path = self.active_path();
+                    let display = truncate_middle(&path.display().to_string(), 56);
+                    let file_label = ui
+                        .add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("Файл: {display}"))
+                                    .size(12.5)
+                                    .color(t.text_muted),
+                            )
+                            .sense(egui::Sense::click()),
+                        )
+                        .on_hover_text(format!(
+                            "{}\nКлик — открыть папку в проводнике",
+                            path.display()
+                        ));
+                    if file_label.clicked() {
+                        open_folder_in_explorer(&path);
+                    }
                 });
             });
         });
@@ -1104,17 +1423,53 @@ impl eframe::App for GuiApp {
                     let mut add_pressed = false;
 
                     egui::ScrollArea::vertical().show(ui, |ui| {
+                        // Кнопка «Обзор всех клавиш»: подсвечена, когда
+                        // конкретная клавиша не выбрана.
+                        let t = tokens(self.dark);
+                        let overview_active = selection.is_none();
+                        let overview = ui.add(
+                            egui::Button::new(
+                                egui::RichText::new("⌂ Обзор всех клавиш")
+                                    .font(semibold(13.5))
+                                    .color(if overview_active {
+                                        t.accent_text
+                                    } else {
+                                        t.text_secondary
+                                    }),
+                            )
+                            .fill(if overview_active {
+                                t.selection_bg
+                            } else {
+                                t.surface_alt
+                            })
+                            .stroke(egui::Stroke::new(
+                                1.0_f32,
+                                if overview_active { t.accent } else { t.border },
+                            )),
+                        );
+                        if overview.clicked() {
+                            selection = None;
+                        }
+                        ui.add_space(6.0);
+
                         for key in KeyId::ALL {
                             let remapping = self.state.config.remappings.get(&key);
-                            if keycap(
-                                ui,
-                                key,
-                                remapping,
-                                selection == Some(Target::Key(key)),
-                            )
-                            .clicked()
-                            {
-                                selection = Some(Target::Key(key));
+                            let enabled =
+                                is_key_enabled(key, &self.state.config.settings.disabled_keys);
+                            let was_selected = selection == Some(Target::Key(key));
+                            if keycap(ui, key, remapping, was_selected, enabled).clicked() {
+                                // Повторный клик по выбранной клавише снимает
+                                // выбор (возврат к «Обзору всех клавиш»);
+                                // черновик предыдущего выбора применится ниже.
+                                selection = if was_selected {
+                                    None
+                                } else {
+                                    Some(Target::Key(key))
+                                };
+                            }
+                            // Группы по четыре клавиши: разделитель после F4 и F8.
+                            if key == KeyId::F4 || key == KeyId::F8 {
+                                ui.add_space(6.0);
                             }
                         }
 
@@ -1126,47 +1481,29 @@ impl eframe::App for GuiApp {
 
                         let total = self.state.config.extra_remappings.len();
                         for index in 0..total {
-                            // Подписи готовим заранее: внутри замыканий —
-                            // только готовые значения, без заимствований
-                            // конфигурации.
-                            let extra = &self.state.config.extra_remappings[index];
-                            let label = if extra.keys.trim().is_empty() {
-                                "Новое сочетание".to_string()
-                            } else {
-                                extra.keys.clone()
-                            };
-                            let badge = remapping_badge(&extra.remapping);
                             let selected_row = selection == Some(Target::Extra(index));
-                            let display_label = ellipsize(&label, 15);
-                            let display_badge = ellipsize(&badge, 24);
-                            ui.push_id(index, |ui| {
-                                ui.horizontal(|ui| {
-                                    if ui
-                                        .selectable_label(
-                                            selected_row,
-                                            egui::RichText::new(display_label).strong(),
-                                        )
-                                        .on_hover_text(format!("{label} · {badge}"))
-                                        .clicked()
-                                    {
-                                        selection = Some(Target::Extra(index));
-                                    }
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui
-                                                .button("✕")
-                                                .on_hover_text("Удалить сочетание")
-                                                .clicked()
-                                            {
-                                                self.state
-                                                    .pending_delete = Some(PendingDelete::Extra(index));
-                                            }
-                                        },
-                                    );
-                                });
-                                muted(ui, display_badge);
-                            });
+                            // Строка рисуется единым виджетом extra_keycap;
+                            // блок завершает заимствование конфига раньше,
+                            // чем ниже идёт изменение состояния.
+                            let (row_response, delete_response) = {
+                                let extra = &self.state.config.extra_remappings[index];
+                                let combo = if extra.keys.trim().is_empty() {
+                                    "Новое сочетание"
+                                } else {
+                                    extra.keys.as_str()
+                                };
+                                ui.push_id(index, |ui| {
+                                    extra_keycap(ui, combo, &extra.remapping, selected_row)
+                                })
+                                .inner
+                            };
+                            if row_response.clicked() {
+                                selection = Some(Target::Extra(index));
+                            }
+                            if delete_response.clicked() {
+                                self.state
+                                    .pending_delete = Some(PendingDelete::Extra(index));
+                            }
                         }
 
                         ui.add_space(6.0);
@@ -1285,11 +1622,11 @@ impl eframe::App for GuiApp {
             self.draw_delete_confirmation(ctx);
         }
 
-        // Статус автоскрывается через 5 секунд; пока он виден, запрашиваем
-        // редкие кадры. В простое перерисовка не требуется — иначе CPU
-        // загружен без причины.
+        // Статус автоскрывается по истечении срока (успех — 5 секунд,
+        // ошибка — 12); пока он виден, запрашиваем редкие кадры. В простое
+        // перерисовка не требуется — иначе CPU загружен без причины.
         if let Some(at) = self.state.status_shown_at {
-            if at.elapsed() >= std::time::Duration::from_secs(5) {
+            if at.elapsed() >= self.state.status_duration() {
                 self.state.status = None;
                 self.state.status_shown_at = None;
             } else {
@@ -1300,12 +1637,16 @@ impl eframe::App for GuiApp {
 }
 
 impl GuiApp {
-    /// Диалог «Несохранённые изменения» перед закрытием окна.
+    /// Диалог «Несохранённые изменения» перед закрытием окна: модальный
+    /// (скрим гасит клики по панелям), по центру экрана; Esc — отмена.
     pub(super) fn draw_close_confirmation(&mut self, ctx: &egui::Context) {
         let mut decision: Option<bool> = None;
+        draw_modal_scrim(ctx, "close_confirm");
         egui::Window::new("Несохранённые изменения")
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .collapsible(false)
             .resizable(false)
+            .movable(false)
             .show(ctx, |ui| {
                 ui.label("Есть несохранённые изменения. Сохранить перед закрытием?");
                 ui.add_space(8.0);
@@ -1326,41 +1667,83 @@ impl GuiApp {
                         decision = Some(false);
                     }
                 });
+                if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    decision = Some(false);
+                }
             });
         if let Some(close) = decision {
             self.state.confirm_close = false;
             if close {
+                self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
     }
 
-    /// Тост: последнее сообщение статуса в правом верхнем углу (показывается 5 секунд).
-    pub(super) fn draw_toast(&self, ctx: &egui::Context) {
+    /// Тост: последнее сообщение статуса в правом верхнем углу — с тенью,
+    /// семантической полосой слева и кнопкой [✕]. Ошибки живут 12 секунд,
+    /// успех — 5 (см. [`AppState::status_duration`]).
+    pub(super) fn draw_toast(&mut self, ctx: &egui::Context) {
         let Some((ok, message)) = &self.state.status else {
             return;
         };
         let t = tokens(self.dark);
-        let color = if *ok { t.success } else { t.error };
+        let accent_color = if *ok { t.success } else { t.error };
         let symbol = if *ok { "✔" } else { "✘" };
+        let mut dismissed = false;
         egui::Area::new(egui::Id::new("toast"))
-            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-16.0, 84.0))
+            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-16.0, 96.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                let style = ui.style().clone();
-                // Фон — surface, текст — text; рамку даёт Frame::group (border).
-                egui::Frame::group(&style)
+                let frame_response = egui::Frame::none()
                     .fill(t.surface)
                     .rounding(egui::Rounding::same(10.0))
-                    .inner_margin(egui::Margin::same(10.0))
+                    .inner_margin(egui::Margin::symmetric(12.0, 10.0))
+                    .stroke(egui::Stroke::new(1.0_f32, t.border))
+                    .shadow(egui::epaint::Shadow {
+                        offset: egui::vec2(0.0, 4.0),
+                        blur: 12.0,
+                        spread: 0.0,
+                        color: egui::Color32::from_black_alpha(89),
+                    })
                     .show(ui, |ui| {
                         ui.set_max_width(420.0);
                         ui.horizontal_top(|ui| {
-                            ui.colored_label(color, egui::RichText::new(symbol).size(14.0));
+                            ui.colored_label(
+                                accent_color,
+                                egui::RichText::new(symbol).size(14.0),
+                            );
                             ui.label(egui::RichText::new(message).color(t.text));
+                            if ui
+                                .button(egui::RichText::new("✕").size(11.0))
+                                .on_hover_text("Скрыть")
+                                .clicked()
+                            {
+                                dismissed = true;
+                            }
                         });
                     });
+                let inner_rect = frame_response.response.rect;
+                // Семантическая полоса 4 px у левого края тоста.
+                let strip_rect = egui::Rect::from_min_size(
+                    inner_rect.left_top(),
+                    egui::vec2(4.0, inner_rect.height()),
+                );
+                ui.painter().rect_filled(
+                    strip_rect,
+                    egui::Rounding {
+                        nw: 10.0,
+                        ne: 0.0,
+                        sw: 10.0,
+                        se: 0.0,
+                    },
+                    accent_color,
+                );
             });
+        if dismissed {
+            self.state.status = None;
+            self.state.status_shown_at = None;
+        }
     }
 
     /// Маленькое окно подтверждения удаления (автозамена, фильтр процесса).
@@ -1402,23 +1785,33 @@ impl GuiApp {
         };
 
         let mut decision: Option<bool> = None;
+        draw_modal_scrim(ctx, "delete_confirm");
         egui::Window::new("Подтверждение удаления")
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .collapsible(false)
             .resizable(false)
+            .movable(false)
             .show(ctx, |ui| {
                 ui.label(format!("Удалить {description}"));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Удалить").clicked() {
+                    if danger_button(ui, "Удалить").clicked() {
                         decision = Some(true);
                     }
                     if ui.button("Отмена").clicked() {
                         decision = Some(false);
                     }
                 });
+                if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    decision = Some(false);
+                }
             });
 
-        self.state.pending_delete = None;
+        // Окно живёт до решения пользователя: прежний безусловный сброс
+        // закрывал окно через один кадр после его открытия.
+        if decision.is_some() {
+            self.state.pending_delete = None;
+        }
         if decision == Some(true) {
             match pending {
                 PendingDelete::Key(key) => {
