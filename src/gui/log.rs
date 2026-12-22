@@ -17,14 +17,16 @@ pub(super) enum LogLevelFilter {
     Error,
     Warn,
     Info,
+    Debug,
 }
 
 impl LogLevelFilter {
-    pub(super) const ALL: [LogLevelFilter; 4] = [
+    pub(super) const ALL: [LogLevelFilter; 5] = [
         LogLevelFilter::All,
         LogLevelFilter::Error,
         LogLevelFilter::Warn,
         LogLevelFilter::Info,
+        LogLevelFilter::Debug,
     ];
 
     pub(super) fn title(self) -> &'static str {
@@ -33,6 +35,7 @@ impl LogLevelFilter {
             LogLevelFilter::Error => "ERROR",
             LogLevelFilter::Warn => "WARN",
             LogLevelFilter::Info => "INFO",
+            LogLevelFilter::Debug => "DEBUG",
         }
     }
 }
@@ -78,7 +81,8 @@ fn line_level(line: &str) -> Option<LogLineLevel> {
 /// Фильтрует строки: подстрока `query` (без учёта регистра; пустая/пробельная —
 /// без текстового фильтра) и минимальный уровень:
 /// All — все строки; Error — только ERROR; Warn — ERROR+WARN;
-/// Info — ERROR+WARN+INFO. Строки без уровня показываются только в All.
+/// Info — ERROR+WARN+INFO; Debug — ERROR+WARN+INFO+DEBUG.
+/// Строки без уровня и TRACE показываются только в All.
 pub(super) fn filter_log(text: &str, query: &str, level: LogLevelFilter) -> String {
     let query = query.trim().to_lowercase();
     text.lines()
@@ -96,6 +100,13 @@ pub(super) fn filter_log(text: &str, query: &str, level: LogLevelFilter) -> Stri
                 LogLevelFilter::Info => matches!(
                     line_level(line),
                     Some(LogLineLevel::Error) | Some(LogLineLevel::Warn) | Some(LogLineLevel::Info)
+                ),
+                LogLevelFilter::Debug => matches!(
+                    line_level(line),
+                    Some(LogLineLevel::Error)
+                        | Some(LogLineLevel::Warn)
+                        | Some(LogLineLevel::Info)
+                        | Some(LogLineLevel::Debug)
                 ),
             }
         })
@@ -250,6 +261,11 @@ mod tests {
         assert_eq!(filter_log(&text, "", LogLevelFilter::Error), error);
         assert_eq!(filter_log(&text, "", LogLevelFilter::Warn), format!("{error}\n{warn}"));
         assert_eq!(filter_log(&text, "", LogLevelFilter::Info), format!("{error}\n{warn}\n{info}"));
+        // Debug виден в режиме Debug; TRACE и строка без заголовка скрыты.
+        assert_eq!(
+            filter_log(&text, "", LogLevelFilter::Debug),
+            format!("{error}\n{warn}\n{info}\n{debug}")
+        );
         // Сочетание уровня и текстового запроса.
         assert_eq!(filter_log(&text, "предупреждение", LogLevelFilter::Warn), warn);
     }
