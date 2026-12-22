@@ -3,15 +3,14 @@ use std::path::Path;
 use anyhow::Result;
 use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
 };
 use windows_core::PWSTR;
 
-use super::{ForegroundInfo, ForegroundProvider, ProcessEntry, collect_running_processes};
+use super::{collect_running_processes, ForegroundInfo, ForegroundProvider, ProcessEntry};
 
 const TITLE_BUFFER: usize = 512;
 /// Запас на длинные пути: при буфере в 1024 символов `QueryFullProcessImageNameW`
@@ -116,5 +115,6 @@ fn process_name(pid: u32, path: Option<&str>) -> Option<String> {
     let mut sys = sysinfo::System::new();
     let target = sysinfo::Pid::from_u32(pid);
     sys.refresh_process(target);
-    sys.process(target).map(|process| process.name().to_string())
+    sys.process(target)
+        .map(|process| process.name().to_string())
 }

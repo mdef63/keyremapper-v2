@@ -15,8 +15,7 @@ use crate::config::{
     is_key_enabled, Config, ExtraRemapping, HotkeyKey, KeyId, LoadOutcome, Modifier, Remapping,
 };
 use crate::ui_style::{
-    apply_theme, card, danger_button, extra_keycap, hint, keycap, primary_button, semibold,
-    tokens,
+    apply_theme, card, danger_button, extra_keycap, hint, keycap, primary_button, semibold, tokens,
 };
 
 /// Активная вкладка центральной панели.
@@ -50,7 +49,6 @@ impl Tab {
             Tab::Log => "Журнал",
         }
     }
-
 }
 
 /// Что выбрано в списке слева: клавиша F1–F12 или строка extra_remappings.
@@ -61,7 +59,8 @@ pub(super) enum Target {
 }
 
 /// Удаление, ожидающее подтверждения пользователя.
-#[allow(dead_code)] // Key: «Очистить» в редакторе не подтверждаем — отменяется Ctrl+Z
+#[allow(dead_code)]
+// Key: «Очистить» в редакторе не подтверждаем — отменяется Ctrl+Z
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PendingDelete {
     Key(KeyId),
@@ -156,19 +155,20 @@ fn draw_tab_button(
     let pill_width = match &pill_text {
         Some(text) => {
             let pill_galley = ui.fonts(|f| {
-                f.layout_no_wrap(
-                    text.clone(),
-                    egui::FontId::proportional(11.0),
-                    t.text,
-                )
+                f.layout_no_wrap(text.clone(), egui::FontId::proportional(11.0), t.text)
             });
             pill_galley.size().x + 12.0
         }
         None => 0.0,
     };
-    let extra = if pill_width > 0.0 { pill_width + 6.0 } else { 0.0 };
+    let extra = if pill_width > 0.0 {
+        pill_width + 6.0
+    } else {
+        0.0
+    };
     let width = galley.size().x + 20.0 + extra;
     let (rect, response) = ui.allocate_at_least(egui::vec2(width, 32.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, active, &text));
 
     if active {
         ui.painter().rect(
@@ -198,6 +198,13 @@ fn draw_tab_button(
             egui::Rounding::same(6.0),
             t.surface_hover,
             egui::Stroke::NONE,
+        );
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            egui::Rounding::same(6.0),
+            egui::Stroke::new(1.5_f32, t.accent),
         );
     }
 
@@ -240,8 +247,11 @@ fn draw_modal_scrim(ctx: &egui::Context, id: &str) {
         .fixed_pos(egui::pos2(0.0, 0.0))
         .show(ctx, |ui| {
             let rect = ctx.screen_rect();
-            ui.painter()
-                .rect_filled(rect, egui::Rounding::ZERO, egui::Color32::from_black_alpha(110));
+            ui.painter().rect_filled(
+                rect,
+                egui::Rounding::ZERO,
+                egui::Color32::from_black_alpha(110),
+            );
             // Клики по фону гасятся, до панелей не доходят.
             ui.allocate_rect(rect, egui::Sense::click());
         });
@@ -279,6 +289,8 @@ struct AppState {
     redo: Vec<Config>,
     /// Ключ последней серии правок (склейка в одну запись истории).
     history_coalesce: Option<String>,
+    /// Когда отправлен сигнал перезагрузки работающему перехвату.
+    reload_sent_at: Option<std::time::Instant>,
 }
 
 impl AppState {
@@ -303,6 +315,7 @@ impl AppState {
             history: Vec::new(),
             redo: Vec::new(),
             history_coalesce: None,
+            reload_sent_at: None,
         }
     }
 
@@ -361,7 +374,8 @@ impl AppState {
 
     fn draft_mut(&mut self, key: KeyId) -> &mut keys::KeyDraft {
         let slot = Self::draft_slot(key);
-        self.drafts[slot].get_or_insert_with(|| keys::KeyDraft::from_remapping(self.config.remappings.get(&key)))
+        self.drafts[slot]
+            .get_or_insert_with(|| keys::KeyDraft::from_remapping(self.config.remappings.get(&key)))
     }
 
     fn apply_draft(&mut self, key: KeyId) {
@@ -369,7 +383,9 @@ impl AppState {
         if let Some(draft) = self.drafts[slot].as_mut() {
             draft.normalize();
         }
-        let remapping = self.drafts[slot].as_ref().and_then(keys::KeyDraft::to_remapping);
+        let remapping = self.drafts[slot]
+            .as_ref()
+            .and_then(keys::KeyDraft::to_remapping);
         // В историю кладём конфиг только если назначение действительно меняется.
         let differs = match (&remapping, self.config.remappings.get(&key)) {
             (Some(new), Some(old)) => new != old,
@@ -389,11 +405,11 @@ impl AppState {
     }
 
     fn extra_draft_mut(&mut self, index: usize) -> &mut keys::KeyDraft {
-        self.extra_drafts.resize(self.config.extra_remappings.len(), None);
-        self.extra_drafts[index]
-            .get_or_insert_with(|| {
-                keys::KeyDraft::from_remapping(Some(&self.config.extra_remappings[index].remapping))
-            })
+        self.extra_drafts
+            .resize(self.config.extra_remappings.len(), None);
+        self.extra_drafts[index].get_or_insert_with(|| {
+            keys::KeyDraft::from_remapping(Some(&self.config.extra_remappings[index].remapping))
+        })
     }
 
     /// Применяет черновик дополнительного сочетания к конфигурации —
@@ -405,7 +421,11 @@ impl AppState {
         if index >= self.config.extra_remappings.len() {
             return;
         }
-        if let Some(draft) = self.extra_drafts.get_mut(index).and_then(|slot| slot.as_mut()) {
+        if let Some(draft) = self
+            .extra_drafts
+            .get_mut(index)
+            .and_then(|slot| slot.as_mut())
+        {
             draft.normalize();
         }
         let remapping = self
@@ -523,6 +543,22 @@ impl AppState {
         }
     }
 
+    /// Сообщает работающему перехвату о сохранении конфигурации и ждёт
+    /// подтверждения; без перехвата просто показывает статус.
+    fn request_interception_reload(&mut self, success_status: String) {
+        if crate::single_instance::is_running() {
+            let _ = crate::single_instance::take_reload_ack();
+            crate::single_instance::signal_reload();
+            self.reload_sent_at = Some(std::time::Instant::now());
+            self.set_status((
+                true,
+                format!("{success_status}; перехват перечитывает конфигурацию…"),
+            ));
+        } else {
+            self.set_status((true, success_status));
+        }
+    }
+
     fn save(&mut self, path: &std::path::Path) {
         // Полностью пустые строки автозамены молча отбрасываем,
         // а недополненные (триггер без текста или наоборот) отдаём на валидацию.
@@ -568,10 +604,7 @@ impl AppState {
         match Config::save_atomic(path, &self.config) {
             Ok(()) => {
                 self.saved_config = serde_json::to_string(&self.config).unwrap_or_default();
-                self.set_status((true, "Конфигурация сохранена".to_string()));
-                // Работающий перехват перечитает конфиг без перезапуска;
-                // если его нет — сигнал тихо игнорируется.
-                crate::single_instance::signal_reload();
+                self.request_interception_reload("Конфигурация сохранена".to_string());
             }
             Err(err) => self.set_status((false, format!("Не сохранено: {err:#}"))),
         }
@@ -656,6 +689,10 @@ struct GuiApp {
     log_filter_text: String,
     /// Фильтр по минимальному уровню журнала.
     log_filter_level: log::LogLevelFilter,
+    /// Переносить длинные строки журнала (иначе — горизонтальная прокрутка).
+    log_wrap: bool,
+    /// Держать журнал прокрученным к последним строкам.
+    log_autoscroll: bool,
     /// Окно «Выбрать из запущенных…» открыто.
     processes_picker_open: bool,
     /// Куда добавляется выбранный процесс (целевой или исключение).
@@ -672,6 +709,8 @@ struct GuiApp {
     check_receiver: String,
     /// Текст для проверки автозамены на вкладке «Проверка».
     check_hotstring_input: String,
+    /// Отчёт «Что сработает сейчас» на вкладке «Проверка».
+    check_window_result: Option<String>,
     /// Файл импорта, ожидающий подтверждения в окне предпросмотра.
     pending_import: Option<PendingImport>,
     /// Нативное закрытие окна разрешено (после подтверждения или успешного
@@ -679,6 +718,30 @@ struct GuiApp {
     allow_close: bool,
     /// Активная запись горячей клавиши; `None` — записи нет.
     recorder: Option<keys::RecorderTarget>,
+    /// Окно переименования текущего профиля; `None` — закрыто.
+    profile_rename_dialog: Option<String>,
+    /// Имя профиля, ожидающего подтверждения удаления.
+    pending_profile_delete: Option<String>,
+    /// Кэш статуса работающего перехвата (опрос не каждый кадр).
+    interception_running: bool,
+    /// Когда последний раз опрашивались перехват и список профилей.
+    last_runtime_poll: Option<std::time::Instant>,
+    /// Кэш имён профилей рядом с основным конфигом.
+    profiles: Vec<String>,
+}
+
+/// Действия, выбранные в шапке окна за текущий кадр.
+#[derive(Default)]
+struct HeaderActions {
+    new_profile: bool,
+    save_as: bool,
+    import: bool,
+    export: bool,
+    save: bool,
+    launch: bool,
+    rename_profile: bool,
+    delete_profile: bool,
+    open_folder: bool,
 }
 
 /// Импортируемая конфигурация до подтверждения пользователем.
@@ -692,6 +755,7 @@ struct PendingImport {
 impl GuiApp {
     fn new(config: Config, config_path: std::path::PathBuf) -> Self {
         let dark = crate::theme::resolve(config.settings.theme) == Some(true);
+        let profiles = Config::list_profiles_near(&config_path);
         Self {
             config_path,
             state: AppState::new(config),
@@ -704,6 +768,8 @@ impl GuiApp {
             log_last_refresh: None,
             log_filter_text: String::new(),
             log_filter_level: log::LogLevelFilter::All,
+            log_wrap: true,
+            log_autoscroll: true,
             processes_picker_open: false,
             process_picker_kind: processes::ProcessListKind::Target,
             processes_search: String::new(),
@@ -712,9 +778,53 @@ impl GuiApp {
             last_title: String::new(),
             check_receiver: String::new(),
             check_hotstring_input: String::new(),
+            check_window_result: None,
             pending_import: None,
             allow_close: false,
             recorder: None,
+            profile_rename_dialog: None,
+            pending_profile_delete: None,
+            interception_running: crate::single_instance::is_running(),
+            last_runtime_poll: Some(std::time::Instant::now()),
+            profiles,
+        }
+    }
+
+    /// Опрашивает работающий перехват и список профилей не чаще раза в секунду.
+    fn poll_runtime_state(&mut self, ctx: &egui::Context) {
+        let now = std::time::Instant::now();
+        let due = self
+            .last_runtime_poll
+            .map(|at| now.duration_since(at) >= std::time::Duration::from_secs(1))
+            .unwrap_or(true);
+        if due {
+            self.interception_running = crate::single_instance::is_running();
+            self.profiles = Config::list_profiles_near(&self.config_path);
+            self.last_runtime_poll = Some(now);
+        }
+        // Пока окно открыто, раз в секунду обновляем статус перехвата.
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+    }
+
+    /// Проверяет подтверждение перезагрузки; обновляет статус по таймауту.
+    fn poll_reload_ack(&mut self, ctx: &egui::Context) {
+        let Some(sent_at) = self.state.reload_sent_at else {
+            return;
+        };
+        if crate::single_instance::take_reload_ack() {
+            self.state.reload_sent_at = None;
+            self.state.set_status((
+                true,
+                "Сохранено: перехват применил конфигурацию".to_string(),
+            ));
+        } else if sent_at.elapsed() >= std::time::Duration::from_millis(1500) {
+            self.state.reload_sent_at = None;
+            self.state.set_status((
+                false,
+                "Сохранено, но перехват не подтвердил перезагрузку (см. журнал)".to_string(),
+            ));
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
 
@@ -765,13 +875,13 @@ impl GuiApp {
         // попадать в поля ввода, глобальные сочетания или активировать
         // кнопки через Enter/Space.
         ctx.input_mut(|i| {
-            i.events.retain(|event| {
-                !matches!(event, egui::Event::Key { .. } | egui::Event::Text(_))
-            });
+            i.events
+                .retain(|event| !matches!(event, egui::Event::Key { .. } | egui::Event::Text(_)));
         });
         if cancel {
             self.recorder = None;
-            self.state.set_status((true, "Запись горячей клавиши отменена".to_string()));
+            self.state
+                .set_status((true, "Запись горячей клавиши отменена".to_string()));
         } else if let Some((modifiers, key)) = captured {
             self.recorder = None;
             self.apply_recorder_result(target, modifiers, key);
@@ -782,7 +892,10 @@ impl GuiApp {
     /// При несохранённых изменениях переключение блокируется.
     fn switch_profile(&mut self, name: Option<String>) {
         if self.state.is_dirty() {
-            self.state.set_status((false, "Сохраните изменения перед сменой профиля".to_string()));
+            self.state.set_status((
+                false,
+                "Сохраните изменения перед сменой профиля".to_string(),
+            ));
             return;
         }
         let path = match &name {
@@ -872,7 +985,16 @@ impl GuiApp {
             hint(ui, "Например: game. Enter — подтвердить, Esc — отмена.");
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if primary_button(ui, if save_as { "Сохранить" } else { "Создать" }).clicked() {
+                if primary_button(
+                    ui,
+                    if save_as {
+                        "Сохранить"
+                    } else {
+                        "Создать"
+                    },
+                )
+                .clicked()
+                {
                     apply = Some(buffer.clone());
                 }
                 if ui.button("Отмена").clicked() {
@@ -917,9 +1039,9 @@ impl GuiApp {
                     self.current_profile = Some(name.clone());
                     self.state.saved_config =
                         serde_json::to_string(&self.state.config).unwrap_or_default();
+                    self.profiles = Config::list_profiles_near(&self.config_path);
                     self.state
-                        .set_status((true, format!("Сохранено в профиль {name:?}")));
-                    crate::single_instance::signal_reload();
+                        .request_interception_reload(format!("Сохранено в профиль {name:?}"));
                 }
                 Err(err) => {
                     self.state
@@ -937,6 +1059,7 @@ impl GuiApp {
         }
         match Config::save_atomic(&path, &Config::default()) {
             Ok(()) => {
+                self.profiles = Config::list_profiles_near(&self.config_path);
                 self.load_config(
                     Config::default(),
                     Some(name.clone()),
@@ -950,13 +1073,154 @@ impl GuiApp {
         }
     }
 
+    /// Окно переименования текущего профиля.
+    fn draw_profile_rename_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut buffer) = self.profile_rename_dialog.take() else {
+            return;
+        };
+        let old_name = self.current_profile.clone();
+        let mut apply: Option<String> = None;
+        let mut cancelled = false;
+
+        draw_modal_scrim(ctx, "profile_rename");
+        egui::Window::new("Переименовать профиль…")
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .collapsible(false)
+            .resizable(false)
+            .movable(false)
+            .show(ctx, |ui| {
+                ui.label("Новое имя профиля:");
+                ui.add(egui::TextEdit::singleline(&mut buffer));
+                hint(ui, "Например: game. Enter — подтвердить, Esc — отмена.");
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if primary_button(ui, "Переименовать").clicked() {
+                        apply = Some(buffer.clone());
+                    }
+                    if ui.button("Отмена").clicked() {
+                        cancelled = true;
+                    }
+                });
+                if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    apply = Some(buffer.clone());
+                }
+                if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    cancelled = true;
+                }
+            });
+
+        if cancelled {
+            self.profile_rename_dialog = None;
+            return;
+        }
+        let Some(raw_name) = apply else {
+            self.profile_rename_dialog = Some(buffer);
+            return;
+        };
+        let Some(old_name) = old_name else {
+            self.profile_rename_dialog = None;
+            return;
+        };
+        let new_name = raw_name.trim().to_string();
+        if new_name == old_name {
+            self.profile_rename_dialog = None;
+            return;
+        }
+        if let Err(err) = crate::config::validate_profile_name(&new_name) {
+            self.state
+                .set_status((false, format!("Неверное имя профиля: {err}")));
+            self.profile_rename_dialog = Some(new_name);
+            return;
+        }
+        let old_path = Config::profile_path_near(&self.config_path, &old_name);
+        let new_path = Config::profile_path_near(&self.config_path, &new_name);
+        if new_path.exists() {
+            self.state
+                .set_status((false, format!("Профиль {new_name:?} уже существует")));
+            self.profile_rename_dialog = Some(new_name);
+            return;
+        }
+        match std::fs::rename(&old_path, &new_path) {
+            Ok(()) => {
+                self.current_profile = Some(new_name.clone());
+                self.profiles = Config::list_profiles_near(&self.config_path);
+                self.profile_rename_dialog = None;
+                self.state.set_status((
+                    true,
+                    format!("Профиль {old_name:?} переименован в {new_name:?}"),
+                ));
+            }
+            Err(err) => {
+                self.state
+                    .set_status((false, format!("Не удалось переименовать профиль: {err}")));
+                self.profile_rename_dialog = Some(new_name);
+            }
+        }
+    }
+
+    /// Подтверждение удаления текущего профиля.
+    fn draw_profile_delete_dialog(&mut self, ctx: &egui::Context) {
+        let Some(name) = self.pending_profile_delete.clone() else {
+            return;
+        };
+        let mut decision: Option<bool> = None;
+        draw_modal_scrim(ctx, "profile_delete");
+        egui::Window::new("Удалить профиль?")
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .collapsible(false)
+            .resizable(false)
+            .movable(false)
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "Профиль «{name}» будет удалён с диска. Это действие нельзя отменить."
+                ));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if danger_button(ui, "Удалить").clicked() {
+                        decision = Some(true);
+                    }
+                    if ui.button("Отмена").clicked() {
+                        decision = Some(false);
+                    }
+                });
+                if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    decision = Some(false);
+                }
+            });
+        if decision.is_none() {
+            return;
+        }
+        self.pending_profile_delete = None;
+        if decision != Some(true) {
+            return;
+        }
+        let path = Config::profile_path_near(&self.config_path, &name);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                self.profiles = Config::list_profiles_near(&self.config_path);
+                let status = format!("Профиль {name:?} удалён");
+                let base = match Config::load_with_outcome(&self.config_path) {
+                    Ok(LoadOutcome::Loaded(config)) => config,
+                    _ => Config::default(),
+                };
+                self.load_config(base, None, status);
+                crate::single_instance::signal_reload();
+            }
+            Err(err) => {
+                self.state
+                    .set_status((false, format!("Не удалось удалить профиль: {err}")));
+            }
+        }
+    }
+
     /// Выгружает текущую конфигурацию (без полностью пустых строк автозамены) в файл.
     fn export_current(&mut self) {
         self.state.config.hotstrings.retain(|hotstring| {
             !hotstring.trigger.trim().is_empty() || !hotstring.value.trim().is_empty()
         });
         if let Err(err) = self.state.config.validate() {
-            self.state.set_status((false, format!("Не выгружено: {err:#}")));
+            self.state
+                .set_status((false, format!("Не выгружено: {err:#}")));
             return;
         }
         let Some(path) = rfd::FileDialog::new()
@@ -1109,7 +1373,8 @@ pub(super) fn spawn_interception(
             if default_dir == near_dir {
                 cmd.arg("--profile").arg(name);
             } else {
-                cmd.arg("--config").arg(Config::profile_path_near(config_path, name));
+                cmd.arg("--config")
+                    .arg(Config::profile_path_near(config_path, name));
             }
         }
         None => {
@@ -1138,14 +1403,14 @@ pub(super) fn import_preview_lines(config: &Config, source_version: Option<u64>)
     vec![
         version_line,
         format!("Назначений F1–F12: {}", config.remappings.len()),
-        format!("Дополнительных сочетаний: {}", config.extra_remappings.len()),
+        format!(
+            "Дополнительных сочетаний: {}",
+            config.extra_remappings.len()
+        ),
         format!("Автозамен: {}", config.hotstrings.len()),
         format!("Целевых процессов: {}", config.target_processes.len()),
         format!("Исключённых процессов: {}", config.excluded_processes.len()),
-        format!(
-            "Правил профилей: {}",
-            config.settings.profile_rules.len()
-        ),
+        format!("Правил профилей: {}", config.settings.profile_rules.len()),
     ]
 }
 
@@ -1163,16 +1428,311 @@ pub(super) fn next_zoom(current: f32, zoom_in: bool, zoom_out: bool, reset: bool
     }
 }
 
+impl GuiApp {
+    /// Верхняя панель: профиль, файл, сохранение/запуск и вкладки.
+    fn draw_top_panel(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("top_panel").show(ctx, |ui| {
+            let dirty = self.state.is_dirty();
+            let interception_running = self.interception_running;
+            let t = tokens(self.dark);
+            let narrow = ui.available_width() < 600.0;
+            let profiles = self.profiles.clone();
+            let mut profile_label = self
+                .current_profile
+                .clone()
+                .unwrap_or_else(|| "Основной".to_string());
+            let mut picked: Option<Option<String>> = None;
+            let has_profile = self.current_profile.is_some();
+            let mut actions = HeaderActions::default();
+
+            // Левая часть шапки: выбор профиля и компактное меню файла.
+            let draw_profile_group =
+                |ui: &mut egui::Ui,
+                 profile_label: &mut String,
+                 picked: &mut Option<Option<String>>,
+                 actions: &mut HeaderActions| {
+                    ui.label(egui::RichText::new("Профиль").color(t.text_secondary));
+                    egui::ComboBox::from_id_source("profile")
+                        .width(150.0)
+                        .selected_text(profile_label.clone())
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_value(profile_label, "Основной".to_string(), "Основной")
+                                .changed()
+                            {
+                                *picked = Some(None);
+                            }
+                            for name in &profiles {
+                                if ui
+                                    .selectable_value(profile_label, name.clone(), name.clone())
+                                    .changed()
+                                {
+                                    *picked = Some(Some(name.clone()));
+                                }
+                            }
+                        });
+                    if ui
+                        .button("+ Новый…")
+                        .on_hover_text("Создать новый профиль")
+                        .clicked()
+                    {
+                        actions.new_profile = true;
+                    }
+                    ui.menu_button("Файл…", |ui| {
+                        if ui
+                            .add_enabled(has_profile, egui::Button::new("Переименовать профиль…"))
+                            .clicked()
+                        {
+                            actions.rename_profile = true;
+                            ui.close_menu();
+                        }
+                        if ui
+                            .add_enabled(has_profile, egui::Button::new("Удалить профиль…"))
+                            .clicked()
+                        {
+                            actions.delete_profile = true;
+                            ui.close_menu();
+                        }
+                        if ui.button("Открыть папку профилей").clicked() {
+                            actions.open_folder = true;
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button("Сохранить как профиль…").clicked() {
+                            actions.save_as = true;
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button("Импорт…").clicked() {
+                            actions.import = true;
+                            ui.close_menu();
+                        }
+                        if ui.button("Экспорт…").clicked() {
+                            actions.export = true;
+                            ui.close_menu();
+                        }
+                    })
+                    .response
+                    .on_hover_text("Профили, импорт и экспорт конфигурации");
+                };
+
+            // Правая часть: сохранение и запуск перехвата.
+            let draw_actions = |ui: &mut egui::Ui, actions: &mut HeaderActions| {
+                // RTL: первым добавленным уходит вправо — главная кнопка.
+                if interception_running {
+                    egui::Frame::none()
+                        .fill(t.surface_alt)
+                        .rounding(egui::Rounding::same(999.0))
+                        .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+                        .stroke(egui::Stroke::new(1.0_f32, t.border))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.colored_label(t.success, "●");
+                                ui.label(
+                                    egui::RichText::new("Перехват активен")
+                                        .size(12.5)
+                                        .color(t.text_secondary),
+                                );
+                            });
+                        });
+                } else if primary_button(ui, "▶ Запустить")
+                    .on_hover_text("Сохранить конфигурацию и запустить перехват")
+                    .clicked()
+                {
+                    actions.launch = true;
+                }
+                let save_label = if dirty {
+                    "Сохранить •"
+                } else {
+                    "Сохранить"
+                };
+                if ui
+                    .button(save_label)
+                    .on_hover_text("Сохранить конфигурацию (Ctrl+S)")
+                    .clicked()
+                {
+                    actions.save = true;
+                }
+            };
+
+            if narrow {
+                // Узкое окно/крупный масштаб: две строки, чтобы кнопки не наезжали.
+                ui.horizontal(|ui| {
+                    draw_profile_group(ui, &mut profile_label, &mut picked, &mut actions);
+                });
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        draw_actions(ui, &mut actions);
+                    });
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    draw_profile_group(ui, &mut profile_label, &mut picked, &mut actions);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        draw_actions(ui, &mut actions);
+                    });
+                });
+            }
+
+            if let Some(pick) = picked {
+                self.switch_profile(pick);
+            }
+            if actions.new_profile {
+                if self.state.is_dirty() {
+                    self.state.set_status((
+                        false,
+                        "Сохраните изменения перед созданием профиля".to_string(),
+                    ));
+                } else {
+                    self.profile_dialog = Some(String::new());
+                    self.profile_dialog_save_as = false;
+                }
+            }
+            if actions.save_as {
+                self.profile_dialog = Some(String::new());
+                self.profile_dialog_save_as = true;
+            }
+            if actions.rename_profile {
+                if let Some(name) = self.current_profile.clone() {
+                    self.profile_rename_dialog = Some(name);
+                }
+            }
+            if actions.delete_profile {
+                if let Some(name) = self.current_profile.clone() {
+                    self.pending_profile_delete = Some(name);
+                }
+            }
+            if actions.open_folder {
+                open_folder_in_explorer(&self.config_path);
+            }
+            if actions.import {
+                self.import_from_dialog();
+            }
+            if actions.export {
+                self.export_current();
+            }
+            if actions.save {
+                let path = self.active_path();
+                self.state.save(&path);
+            }
+            if actions.launch {
+                let path = self.active_path();
+                let profile = self.current_profile.clone();
+                self.state.save(&path);
+                if self.state.status.as_ref().is_some_and(|(ok, _)| *ok) {
+                    // Разрешаем закрытие только после успешного сохранения;
+                    // при ошибке окно остаётся, а [X] спрашивает подтверждение.
+                    self.allow_close = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    if let Err(err) = spawn_interception(&path, profile.as_deref()) {
+                        self.state
+                            .set_status((false, format!("Ошибка запуска: {err:#}")));
+                    } else {
+                        self.interception_running = true;
+                        self.last_runtime_poll = Some(std::time::Instant::now());
+                    }
+                }
+            }
+
+            ui.add_space(2.0);
+            ui.separator();
+            ui.add_space(2.0);
+            // Навигация по вкладкам: переносится на вторую строку при нехватке ширины.
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                for tab in Tab::ALL {
+                    let count = tab_count(&self.state.config, tab);
+                    if draw_tab_button(ui, tab, self.active_tab == tab, count).clicked() {
+                        self.active_tab = tab;
+                    }
+                }
+            });
+        });
+    }
+
+    /// Нижняя строка статуса: пилюли, отмена/повтор, масштаб и путь файла.
+    fn draw_status_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                let t = tokens(self.dark);
+                // Слева: пилюли статуса, отмена/повтор и масштаб.
+                if self.interception_running {
+                    status_pill(ui, t.success, "Перехват: запущен");
+                } else {
+                    status_pill(ui, t.text_muted, "Перехват: остановлен");
+                }
+                if self.state.is_dirty() {
+                    status_pill(ui, t.warning, "Не сохранено");
+                }
+                let undo = ui.add_enabled(
+                    !self.state.history.is_empty(),
+                    egui::Button::new(egui::RichText::new("Отменить").size(12.0)),
+                );
+                if undo.on_hover_text("Отменить (Ctrl+Z)").clicked() {
+                    self.state.undo();
+                }
+                let redo = ui.add_enabled(
+                    !self.state.redo.is_empty(),
+                    egui::Button::new(egui::RichText::new("Повторить").size(12.0)),
+                );
+                if redo.on_hover_text("Повторить (Ctrl+Shift+Z)").clicked() {
+                    self.state.redo();
+                }
+                // Кликабельный значок масштаба: сброс до 100% в один клик.
+                let zoom = ctx.zoom_factor();
+                if (zoom - 1.0).abs() > 0.01 {
+                    let percent = format!("{:.0}%", zoom * 100.0);
+                    let zoom_button = ui
+                        .button(egui::RichText::new(percent).size(12.0))
+                        .on_hover_text("Сбросить масштаб до 100% (Ctrl+0)");
+                    if zoom_button.clicked() {
+                        ctx.set_zoom_factor(1.0);
+                    }
+                }
+                // Справа: путь файла — середина обрезана по оставшейся ширине,
+                // полный путь в подсказке, клик открывает папку в проводнике.
+                let path_max =
+                    (((ui.available_width() - 52.0) / 6.2).floor() as i32).clamp(14, 56) as usize;
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let path = self.active_path();
+                    let display = truncate_middle(&path.display().to_string(), path_max);
+                    let file_label = ui
+                        .add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("Файл: {display}"))
+                                    .size(12.5)
+                                    .color(t.text_muted),
+                            )
+                            .sense(egui::Sense::click()),
+                        )
+                        .on_hover_text(format!(
+                            "{}\nКлик — открыть папку в проводнике",
+                            path.display()
+                        ));
+                    if file_label.clicked() {
+                        open_folder_in_explorer(&path);
+                    }
+                });
+            });
+        });
+    }
+}
+
 impl eframe::App for GuiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Нативный [X]: при несохранённых изменениях отменяем закрытие
         // (CancelClose) и показываем подтверждение; чистый конфиг закрывается
         // без диалога. После подтверждения `allow_close` пропускает Close.
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.state.is_dirty()
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.allow_close
+            && self.state.is_dirty()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.state.confirm_close = true;
         }
+
+        self.poll_runtime_state(ctx);
+        self.poll_reload_ack(ctx);
 
         // Запись горячей клавиши идёт до глобальных сочетаний: пока она
         // активна, ввод принадлежит рекордеру, а не Ctrl+S/Ctrl+Z/зуму.
@@ -1180,6 +1740,8 @@ impl eframe::App for GuiApp {
         // их поля ввода не перехватывались рекордером.
         let modal_open = self.state.confirm_close
             || self.profile_dialog.is_some()
+            || self.profile_rename_dialog.is_some()
+            || self.pending_profile_delete.is_some()
             || self.pending_import.is_some()
             || self.state.pending_delete.is_some()
             || self.processes_picker_open;
@@ -1196,6 +1758,27 @@ impl eframe::App for GuiApp {
             if ctx.input(|i| i.key_pressed(egui::Key::S) && i.modifiers.command) {
                 let path = self.active_path();
                 self.state.save(&path);
+            }
+            // Ctrl+1…6 — переход на вкладку по номеру.
+            let tab_shortcut = ctx.input(|i| {
+                if !i.modifiers.command {
+                    return None;
+                }
+                [
+                    egui::Key::Num1,
+                    egui::Key::Num2,
+                    egui::Key::Num3,
+                    egui::Key::Num4,
+                    egui::Key::Num5,
+                    egui::Key::Num6,
+                ]
+                .iter()
+                .position(|key| i.key_pressed(*key))
+            });
+            if let Some(index) = tab_shortcut {
+                if let Some(tab) = Tab::ALL.get(index) {
+                    self.active_tab = *tab;
+                }
             }
             // Ctrl+Z / Ctrl+Shift+Z — отмена и повтор изменений конфигурации.
             let (z_pressed, shift) = ctx.input(|i| {
@@ -1231,270 +1814,9 @@ impl eframe::App for GuiApp {
             }
         }
 
-        egui::TopBottomPanel::top("top_panel").show(ctx, |ui| {
-            let dirty = self.state.is_dirty();
-            let interception_running = crate::single_instance::is_running();
-            let t = tokens(self.dark);
-            let narrow = ui.available_width() < 600.0;
-            let profiles = Config::list_profiles_near(&self.config_path);
-            let mut profile_label = self
-                .current_profile
-                .clone()
-                .unwrap_or_else(|| "Основной".to_string());
-            let mut picked: Option<Option<String>> = None;
-            let mut new_profile = false;
-            let mut save_as = false;
-            let mut import_now = false;
-            let mut export_now = false;
-            let mut save_now = false;
-            let mut launch_now = false;
+        self.draw_top_panel(ctx);
 
-            // Левая часть шапки: выбор профиля и компактное меню файла.
-            let draw_profile_group = |ui: &mut egui::Ui,
-                                      profile_label: &mut String,
-                                      picked: &mut Option<Option<String>>,
-                                      new_profile: &mut bool,
-                                      save_as: &mut bool,
-                                      import_now: &mut bool,
-                                      export_now: &mut bool| {
-                ui.label(egui::RichText::new("Профиль").color(t.text_secondary));
-                egui::ComboBox::from_id_source("profile")
-                    .width(150.0)
-                    .selected_text(profile_label.clone())
-                    .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_value(profile_label, "Основной".to_string(), "Основной")
-                            .changed()
-                        {
-                            *picked = Some(None);
-                        }
-                        for name in &profiles {
-                            if ui
-                                .selectable_value(profile_label, name.clone(), name.clone())
-                                .changed()
-                            {
-                                *picked = Some(Some(name.clone()));
-                            }
-                        }
-                    });
-                if ui
-                    .button("+ Новый…")
-                    .on_hover_text("Создать новый профиль")
-                    .clicked()
-                {
-                    *new_profile = true;
-                }
-                ui.menu_button("Файл…", |ui| {
-                    if ui.button("Сохранить как профиль…").clicked() {
-                        *save_as = true;
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    if ui.button("Импорт…").clicked() {
-                        *import_now = true;
-                        ui.close_menu();
-                    }
-                    if ui.button("Экспорт…").clicked() {
-                        *export_now = true;
-                        ui.close_menu();
-                    }
-                })
-                .response
-                .on_hover_text("Профили, импорт и экспорт конфигурации");
-            };
-
-            // Правая часть: сохранение и запуск перехвата.
-            let draw_actions = |ui: &mut egui::Ui, save_now: &mut bool, launch_now: &mut bool| {
-                // RTL: первым добавленным уходит вправо — главная кнопка.
-                if interception_running {
-                    egui::Frame::none()
-                        .fill(t.surface_alt)
-                        .rounding(egui::Rounding::same(999.0))
-                        .inner_margin(egui::Margin::symmetric(10.0, 4.0))
-                        .stroke(egui::Stroke::new(1.0_f32, t.border))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.colored_label(t.success, "●");
-                                ui.label(
-                                    egui::RichText::new("Перехват активен")
-                                        .size(12.5)
-                                        .color(t.text_secondary),
-                                );
-                            });
-                        });
-                } else if primary_button(ui, "▶ Запустить")
-                    .on_hover_text("Сохранить конфигурацию и запустить перехват")
-                    .clicked()
-                {
-                    *launch_now = true;
-                }
-                let save_label = if dirty { "Сохранить •" } else { "Сохранить" };
-                if ui
-                    .button(save_label)
-                    .on_hover_text("Сохранить конфигурацию (Ctrl+S)")
-                    .clicked()
-                {
-                    *save_now = true;
-                }
-            };
-
-            if narrow {
-                // Узкое окно/крупный масштаб: две строки, чтобы кнопки не наезжали.
-                ui.horizontal(|ui| {
-                    draw_profile_group(
-                        ui,
-                        &mut profile_label,
-                        &mut picked,
-                        &mut new_profile,
-                        &mut save_as,
-                        &mut import_now,
-                        &mut export_now,
-                    );
-                });
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        draw_actions(ui, &mut save_now, &mut launch_now);
-                    });
-                });
-            } else {
-                ui.horizontal(|ui| {
-                    draw_profile_group(
-                        ui,
-                        &mut profile_label,
-                        &mut picked,
-                        &mut new_profile,
-                        &mut save_as,
-                        &mut import_now,
-                        &mut export_now,
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        draw_actions(ui, &mut save_now, &mut launch_now);
-                    });
-                });
-            }
-
-            if let Some(pick) = picked {
-                self.switch_profile(pick);
-            }
-            if new_profile {
-                if self.state.is_dirty() {
-                    self.state.set_status((
-                        false,
-                        "Сохраните изменения перед созданием профиля".to_string(),
-                    ));
-                } else {
-                    self.profile_dialog = Some(String::new());
-                    self.profile_dialog_save_as = false;
-                }
-            }
-            if save_as {
-                self.profile_dialog = Some(String::new());
-                self.profile_dialog_save_as = true;
-            }
-            if import_now {
-                self.import_from_dialog();
-            }
-            if export_now {
-                self.export_current();
-            }
-            if save_now {
-                let path = self.active_path();
-                self.state.save(&path);
-            }
-            if launch_now {
-                let path = self.active_path();
-                let profile = self.current_profile.clone();
-                self.state.save(&path);
-                if self.state.status.as_ref().is_some_and(|(ok, _)| *ok) {
-                    // Разрешаем закрытие только после успешного сохранения;
-                    // при ошибке окно остаётся, а [X] спрашивает подтверждение.
-                    self.allow_close = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    if let Err(err) = spawn_interception(&path, profile.as_deref()) {
-                        self.state
-                            .set_status((false, format!("Ошибка запуска: {err:#}")));
-                    }
-                }
-            }
-
-            ui.add_space(2.0);
-            ui.separator();
-            ui.add_space(2.0);
-            // Навигация по вкладкам: переносится на вторую строку при нехватке ширины.
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                for tab in Tab::ALL {
-                    let count = tab_count(&self.state.config, tab);
-                    if draw_tab_button(ui, tab, self.active_tab == tab, count).clicked() {
-                        self.active_tab = tab;
-                    }
-                }
-            });
-        });
-
-        egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                let t = tokens(self.dark);
-                // Слева: пилюли статуса, отмена/повтор и масштаб.
-                if crate::single_instance::is_running() {
-                    status_pill(ui, t.success, "Перехват: запущен");
-                } else {
-                    status_pill(ui, t.text_muted, "Перехват: остановлен");
-                }
-                if self.state.is_dirty() {
-                    status_pill(ui, t.warning, "Не сохранено");
-                }
-                let undo = ui.add_enabled(
-                    !self.state.history.is_empty(),
-                    egui::Button::new(egui::RichText::new("Отменить").size(12.0)),
-                );
-                if undo.on_hover_text("Отменить (Ctrl+Z)").clicked() {
-                    self.state.undo();
-                }
-                let redo = ui.add_enabled(
-                    !self.state.redo.is_empty(),
-                    egui::Button::new(egui::RichText::new("Повторить").size(12.0)),
-                );
-                if redo.on_hover_text("Повторить (Ctrl+Shift+Z)").clicked() {
-                    self.state.redo();
-                }
-                // Кликабельный значок масштаба: сброс до 100% в один клик.
-                let zoom = ctx.zoom_factor();
-                if (zoom - 1.0).abs() > 0.01 {
-                    let percent = format!("{:.0}%", zoom * 100.0);
-                    let zoom_button = ui
-                        .button(egui::RichText::new(percent).size(12.0))
-                        .on_hover_text("Сбросить масштаб до 100% (Ctrl+0)");
-                    if zoom_button.clicked() {
-                        ctx.set_zoom_factor(1.0);
-                    }
-                }
-                // Справа: путь файла — середина обрезана по оставшейся ширине,
-                // полный путь в подсказке, клик открывает папку в проводнике.
-                let path_max = (((ui.available_width() - 52.0) / 6.2).floor() as i32)
-                    .clamp(14, 56) as usize;
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let path = self.active_path();
-                    let display = truncate_middle(&path.display().to_string(), path_max);
-                    let file_label = ui
-                        .add(
-                            egui::Label::new(
-                                egui::RichText::new(format!("Файл: {display}"))
-                                    .size(12.5)
-                                    .color(t.text_muted),
-                            )
-                            .sense(egui::Sense::click()),
-                        )
-                        .on_hover_text(format!(
-                            "{}\nКлик — открыть папку в проводнике",
-                            path.display()
-                        ));
-                    if file_label.clicked() {
-                        open_folder_in_explorer(&path);
-                    }
-                });
-            });
-        });
+        self.draw_status_bar(ctx);
 
         // Список клавиш виден только на вкладке «Клавиша».
         if self.active_tab == Tab::Key {
@@ -1590,8 +1912,7 @@ impl eframe::App for GuiApp {
                                 selection = Some(Target::Extra(index));
                             }
                             if delete_response.clicked() {
-                                self.state
-                                    .pending_delete = Some(PendingDelete::Extra(index));
+                                self.state.pending_delete = Some(PendingDelete::Extra(index));
                             }
                         }
 
@@ -1637,32 +1958,30 @@ impl eframe::App for GuiApp {
                 });
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            match self.active_tab {
-                Tab::Key => self.draw_key_tab(ui),
-                Tab::Hotstrings => {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        card(ui, |ui| self.draw_hotstrings(ui));
-                    });
-                }
-                Tab::Processes => {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        card(ui, |ui| self.draw_target_processes(ui));
-                    });
-                }
-                Tab::Settings => {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        self.draw_settings_tab(ui, ctx);
-                    });
-                }
-                Tab::Check => {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        self.draw_check_tab(ui);
-                    });
-                }
-                Tab::Log => {
-                    self.draw_log_tab(ui);
-                }
+        egui::CentralPanel::default().show(ctx, |ui| match self.active_tab {
+            Tab::Key => self.draw_key_tab(ui),
+            Tab::Hotstrings => {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    card(ui, |ui| self.draw_hotstrings(ui));
+                });
+            }
+            Tab::Processes => {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    card(ui, |ui| self.draw_target_processes(ui));
+                });
+            }
+            Tab::Settings => {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    self.draw_settings_tab(ui, ctx);
+                });
+            }
+            Tab::Check => {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    self.draw_check_tab(ui);
+                });
+            }
+            Tab::Log => {
+                self.draw_log_tab(ui);
             }
         });
 
@@ -1672,8 +1991,7 @@ impl eframe::App for GuiApp {
         if log::auto_refresh_due(
             self.log_auto_refresh,
             self.active_tab == Tab::Log,
-            self
-                .log_last_refresh
+            self.log_last_refresh
                 .map(|at| at.elapsed())
                 .unwrap_or(log::LOG_REFRESH_INTERVAL),
         ) {
@@ -1700,6 +2018,12 @@ impl eframe::App for GuiApp {
         }
         if self.profile_dialog.is_some() {
             self.draw_profile_dialog(ctx);
+        }
+        if self.profile_rename_dialog.is_some() {
+            self.draw_profile_rename_dialog(ctx);
+        }
+        if self.pending_profile_delete.is_some() {
+            self.draw_profile_delete_dialog(ctx);
         }
         if self.processes_picker_open {
             self.draw_process_picker(ctx);
@@ -1798,10 +2122,7 @@ impl GuiApp {
                     .show(ui, |ui| {
                         ui.set_max_width(420.0);
                         ui.horizontal_top(|ui| {
-                            ui.colored_label(
-                                accent_color,
-                                egui::RichText::new(symbol).size(14.0),
-                            );
+                            ui.colored_label(accent_color, egui::RichText::new(symbol).size(14.0));
                             ui.label(egui::RichText::new(message).color(t.text));
                             if ui
                                 .button(egui::RichText::new("×").size(13.0))
@@ -1962,7 +2283,7 @@ mod tests {
         ExtraRemapping, HotkeyKey, Hotstring, Modifier, ProfileRule, Remapping, Step, StepKey,
         TargetProcess,
     };
-    use crate::gui::keys::{ActionType, KeyDraft, StepDraft, StepKind, special_combo_text};
+    use crate::gui::keys::{special_combo_text, ActionType, KeyDraft, StepDraft, StepKind};
     use crate::gui::processes::{apply_process_edits, shorten_path, ProcessEdit};
     use crate::{datetime, special_chars};
 
@@ -1971,11 +2292,15 @@ mod tests {
         let mut config = Config::default();
         config.remappings.insert(
             KeyId::F1,
-            Remapping::Text { value: "тест".to_string() },
+            Remapping::Text {
+                value: "тест".to_string(),
+            },
         );
         config.extra_remappings.push(ExtraRemapping {
             keys: "Ctrl+Alt+K".to_string(),
-            remapping: Remapping::Text { value: String::new() },
+            remapping: Remapping::Text {
+                value: String::new(),
+            },
         });
         config.hotstrings.push(Hotstring {
             trigger: ";а".to_string(),
@@ -1985,8 +2310,12 @@ mod tests {
             trigger: ";в".to_string(),
             value: "г".to_string(),
         });
-        config.target_processes.push(TargetProcess::new("notepad.exe"));
-        config.excluded_processes.push(TargetProcess::new("outlook.exe"));
+        config
+            .target_processes
+            .push(TargetProcess::new("notepad.exe"));
+        config
+            .excluded_processes
+            .push(TargetProcess::new("outlook.exe"));
         config.settings.profile_rules.push(ProfileRule {
             process: TargetProcess::new("chrome.exe"),
             profile: "game".to_string(),
@@ -2070,7 +2399,10 @@ mod tests {
             state.extra_drafts[0] = Some(draft);
             state.apply_extra_draft(0);
             assert_eq!(
-                state.extra_drafts[0].as_ref().expect("черновик").action_type,
+                state.extra_drafts[0]
+                    .as_ref()
+                    .expect("черновик")
+                    .action_type,
                 action_type,
                 "тип действия сброшен при пустом значении"
             );
@@ -2091,7 +2423,10 @@ mod tests {
         state.extra_drafts[0] = Some(KeyDraft::new());
         state.apply_extra_draft(0);
         assert_eq!(
-            state.extra_drafts[0].as_ref().expect("черновик").action_type,
+            state.extra_drafts[0]
+                .as_ref()
+                .expect("черновик")
+                .action_type,
             ActionType::Text
         );
         assert_eq!(
@@ -2133,9 +2468,7 @@ mod tests {
         let draft = KeyDraft::from_remapping(Some(&remapping));
         assert_eq!(draft.action_type, ActionType::SpecialChar);
         assert_eq!(draft.special_value, "₽");
-        assert!(special_chars::CATALOG
-            .iter()
-            .any(|item| item.value == "₽"));
+        assert!(special_chars::CATALOG.iter().any(|item| item.value == "₽"));
     }
 
     #[test]
@@ -2468,7 +2801,12 @@ mod tests {
         match draft.to_remapping() {
             Some(Remapping::Sequence { steps }) => {
                 assert_eq!(steps.len(), 2);
-                assert_eq!(steps[0], Step::Text { value: "Иван".to_string() });
+                assert_eq!(
+                    steps[0],
+                    Step::Text {
+                        value: "Иван".to_string()
+                    }
+                );
                 assert_eq!(steps[1], Step::Key { key: StepKey::Tab });
             }
             other => panic!("ожидалась последовательность: {other:?}"),
@@ -2483,7 +2821,10 @@ mod tests {
         };
         let draft = KeyDraft::from_remapping(Some(&remapping));
         assert_eq!(draft.action_type, ActionType::Hotkey);
-        assert_eq!(draft.hotkey_modifiers, vec![Modifier::Ctrl, Modifier::Shift]);
+        assert_eq!(
+            draft.hotkey_modifiers,
+            vec![Modifier::Ctrl, Modifier::Shift]
+        );
         assert_eq!(draft.hotkey_key, HotkeyKey::S);
         assert_eq!(draft.to_remapping(), Some(remapping));
 
@@ -2503,7 +2844,9 @@ mod tests {
 
     #[test]
     fn clear_button_resets_draft_completely() {
-        let remapping = Remapping::DateTime { format: "%Y".to_string() };
+        let remapping = Remapping::DateTime {
+            format: "%Y".to_string(),
+        };
         let mut draft = KeyDraft::from_remapping(Some(&remapping));
         draft.special_index = 3;
         draft.clear();
@@ -2532,7 +2875,9 @@ mod tests {
         state.undo();
         assert_eq!(
             state.config.remappings.get(&KeyId::F1),
-            Some(&Remapping::DateTime { format: "%Y".to_string() })
+            Some(&Remapping::DateTime {
+                format: "%Y".to_string()
+            })
         );
     }
 
@@ -2540,8 +2885,12 @@ mod tests {
     fn sequence_roundtrip_from_remapping() {
         let remapping = Remapping::Sequence {
             steps: vec![
-                Step::Text { value: "Отчёт".to_string() },
-                Step::Key { key: StepKey::Enter },
+                Step::Text {
+                    value: "Отчёт".to_string(),
+                },
+                Step::Key {
+                    key: StepKey::Enter,
+                },
                 Step::Delay { ms: 100 },
             ],
         };
@@ -2575,8 +2924,14 @@ mod tests {
         let path = dir.join("hotstrings.json");
 
         let mut state = AppState::new(Config::default());
-        state.config.hotstrings.push(Hotstring { trigger: String::new(), value: String::new() });
-        state.config.hotstrings.push(Hotstring { trigger: ";д".to_string(), value: "договор".to_string() });
+        state.config.hotstrings.push(Hotstring {
+            trigger: String::new(),
+            value: String::new(),
+        });
+        state.config.hotstrings.push(Hotstring {
+            trigger: ";д".to_string(),
+            value: "договор".to_string(),
+        });
         state.save(&path);
 
         assert!(state.status.as_ref().is_some_and(|(ok, _)| *ok));
@@ -2587,7 +2942,8 @@ mod tests {
 
     #[test]
     fn dirty_tracking_detects_config_and_draft_changes() {
-        let dir = std::env::temp_dir().join(format!("keyremapper-gui-dirty-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("keyremapper-gui-dirty-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("config.json");
 
@@ -2625,7 +2981,10 @@ mod tests {
         let mut state = AppState::new(Config::default());
         state.drafts[AppState::draft_slot(KeyId::F1)] = Some(text_draft("текст"));
         state.apply_draft(KeyId::F1);
-        state.config.target_processes.push(TargetProcess::new("notepad.exe"));
+        state
+            .config
+            .target_processes
+            .push(TargetProcess::new("notepad.exe"));
         state.save(&path);
 
         assert!(state.status.as_ref().is_some_and(|(ok, _)| *ok));
@@ -2641,7 +3000,10 @@ mod tests {
         let path = dir.join("invalid.json");
 
         let mut state = AppState::new(Config::default());
-        state.config.target_processes.push(TargetProcess::new("   "));
+        state
+            .config
+            .target_processes
+            .push(TargetProcess::new("   "));
         state.save(&path);
 
         assert!(state.status.as_ref().is_some_and(|(ok, _)| !*ok));
@@ -2654,14 +3016,21 @@ mod tests {
         let path = dir.join("multi_invalid.json");
 
         let mut state = AppState::new(Config::default());
-        state.config.target_processes.push(TargetProcess::new("   "));
         state
             .config
-            .hotstrings
-            .push(Hotstring { trigger: String::new(), value: "текст".to_string() });
+            .target_processes
+            .push(TargetProcess::new("   "));
+        state.config.hotstrings.push(Hotstring {
+            trigger: String::new(),
+            value: "текст".to_string(),
+        });
         state.save(&path);
 
-        let message = state.status.as_ref().map(|(_, m)| m.clone()).unwrap_or_default();
+        let message = state
+            .status
+            .as_ref()
+            .map(|(_, m)| m.clone())
+            .unwrap_or_default();
         assert!(message.contains("Найдено ошибок: 2"), "{message}");
         assert!(message.contains("target_processes[0]"), "{message}");
         assert!(message.contains("hotstrings[0]"), "{message}");
@@ -2670,9 +3039,15 @@ mod tests {
     #[test]
     fn history_undo_and_redo_restore_config() {
         let mut state = AppState::new(Config::default());
-        state.config.hotstrings.push(Hotstring { trigger: ";д".to_string(), value: "один".to_string() });
+        state.config.hotstrings.push(Hotstring {
+            trigger: ";д".to_string(),
+            value: "один".to_string(),
+        });
         state.push_history();
-        state.config.hotstrings.push(Hotstring { trigger: ";и".to_string(), value: "два".to_string() });
+        state.config.hotstrings.push(Hotstring {
+            trigger: ";и".to_string(),
+            value: "два".to_string(),
+        });
         assert_eq!(state.config.hotstrings.len(), 2);
 
         state.undo();
@@ -2701,10 +3076,10 @@ mod tests {
         let mut state = AppState::new(Config::default());
         // Порядок как в UI: снимок кладётся ДО применения правки кадра.
         state.push_history_coalesced("hotstring:0");
-        state
-            .config
-            .hotstrings
-            .push(Hotstring { trigger: ";д".to_string(), value: "один".to_string() });
+        state.config.hotstrings.push(Hotstring {
+            trigger: ";д".to_string(),
+            value: "один".to_string(),
+        });
         // Та же серия — второй снимок не кладётся.
         state.push_history_coalesced("hotstring:0");
         state.config.hotstrings[0].value = "два".to_string();
@@ -2754,7 +3129,10 @@ mod tests {
     #[test]
     fn process_edits_are_undoable() {
         let mut state = AppState::new(Config::default());
-        state.config.target_processes.push(TargetProcess::new("notepad.exe"));
+        state
+            .config
+            .target_processes
+            .push(TargetProcess::new("notepad.exe"));
         let edits = vec![ProcessEdit {
             index: 0,
             name: "notepad.exe".to_string(),
@@ -2763,7 +3141,10 @@ mod tests {
         }];
         state.push_history_coalesced("target:0");
         apply_process_edits(&mut state.config.target_processes, &edits);
-        assert_eq!(state.config.target_processes[0].path.as_deref(), Some("C:\\a.exe"));
+        assert_eq!(
+            state.config.target_processes[0].path.as_deref(),
+            Some("C:\\a.exe")
+        );
 
         state.undo();
         assert_eq!(state.config.target_processes[0].path, None);
@@ -2780,7 +3161,11 @@ mod tests {
         app.state.apply_draft(KeyId::F1);
         assert!(!app.state.history.is_empty());
 
-        app.load_config(Config::default(), Some("game".to_string()), "ok".to_string());
+        app.load_config(
+            Config::default(),
+            Some("game".to_string()),
+            "ok".to_string(),
+        );
         assert!(app.state.history.is_empty());
         assert!(app.state.redo.is_empty());
 
@@ -2797,5 +3182,40 @@ mod tests {
         assert!(shortened.starts_with('…'));
         assert!(shortened.ends_with("end"));
         assert_eq!(shortened.chars().count(), 61);
+    }
+
+    #[test]
+    fn headless_layout_fits_various_widths() {
+        for (w, h) in [
+            (1600.0, 900.0),
+            (1000.0, 760.0),
+            (780.0, 560.0),
+            (500.0, 560.0),
+        ] {
+            let mut app = GuiApp::new(Config::default(), std::path::PathBuf::from("config.json"));
+            let ctx = egui::Context::default();
+            crate::ui_style::apply_theme(&ctx, true);
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(w, h),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| {
+                app.draw_top_panel(ctx);
+                app.draw_status_bar(ctx);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.draw_overview(ui);
+                });
+            });
+            let used = ctx.used_rect();
+            assert!(used.left() >= -1.0, "width {w}: left overflow {used:?}");
+            assert!(
+                used.right() <= w + 1.0,
+                "width {w}: right overflow {used:?} (w={w})"
+            );
+            assert!(used.top() >= -1.0, "width {w}: top overflow {used:?}");
+        }
     }
 }

@@ -2,9 +2,9 @@
 
 use eframe::egui;
 
+use super::PendingDelete;
 use crate::config::Hotstring;
 use crate::ui_style::{empty_state, error_label, hint, muted, subcard, token_chip, warning_label};
-use super::PendingDelete;
 
 impl super::GuiApp {
     pub(super) fn draw_hotstrings(&mut self, ui: &mut egui::Ui) {
@@ -47,10 +47,7 @@ impl super::GuiApp {
 
         ui.horizontal_wrapped(|ui| {
             ui.label("Поиск (триггер или значение):");
-            ui.add(
-                egui::TextEdit::singleline(&mut hotstring_search)
-                    .desired_width(160.0),
-            );
+            ui.add(egui::TextEdit::singleline(&mut hotstring_search).desired_width(160.0));
             muted(ui, format!("Найдено: {} из {}", matched.len(), total));
         });
         ui.add_space(4.0);
@@ -93,10 +90,7 @@ impl super::GuiApp {
                     // Живая проверка: предупреждения не блокируют редактирование,
                     // но помогают заметить проблему до сохранения.
                     if trigger.trim().is_empty() && !value.trim().is_empty() {
-                        warning_label(
-                            ui,
-                            "Триггер пуст — заполните его или удалите строку",
-                        );
+                        warning_label(ui, "Триггер пуст — заполните его или удалите строку");
                     }
                     if !trigger.trim().is_empty() && trigger.chars().any(char::is_whitespace) {
                         error_label(ui, "Триггер не должен содержать пробелы");
@@ -105,10 +99,7 @@ impl super::GuiApp {
                         warning_label(ui, "Значение пустое");
                     }
                     if duplicate {
-                        error_label(
-                            ui,
-                            "Повторяющийся триггер (регистр не учитывается)",
-                        );
+                        error_label(ui, "Повторяющийся триггер (регистр не учитывается)");
                     }
 
                     ui.horizontal(|ui| {
@@ -127,10 +118,7 @@ impl super::GuiApp {
 
                     hint(ui, "Триггер, например: ;договор");
                     if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut trigger)
-                                .desired_width(f32::INFINITY),
-                        )
+                        .add(egui::TextEdit::singleline(&mut trigger).desired_width(f32::INFINITY))
                         .changed()
                     {
                         edits.push((index, trigger.clone(), value.clone()));
@@ -138,10 +126,7 @@ impl super::GuiApp {
 
                     hint(ui, "Текст, который вставится:");
                     if ui
-                        .add(
-                            egui::TextEdit::multiline(&mut value)
-                                .desired_width(f32::INFINITY),
-                        )
+                        .add(egui::TextEdit::multiline(&mut value).desired_width(f32::INFINITY))
                         .changed()
                     {
                         edits.push((index, trigger.clone(), value.clone()));
@@ -162,10 +147,7 @@ impl super::GuiApp {
                     if !value.trim().is_empty() {
                         let expanded = crate::placeholders::expand(&value, &settings);
                         let truncated: String = expanded.chars().take(100).collect();
-                        hint(
-                            ui,
-                            format!("Предпросмотр: {truncated}"),
-                        );
+                        hint(ui, format!("Предпросмотр: {truncated}"));
                     }
                 });
             });
@@ -174,7 +156,8 @@ impl super::GuiApp {
         // Правки в одном кадре обычно относятся к одной строке: снимок в
         // историю один, серия склеивается по индексу строки.
         if let Some((index, _, _)) = edits.first() {
-            self.state.push_history_coalesced(&format!("hotstring:{index}"));
+            self.state
+                .push_history_coalesced(&format!("hotstring:{index}"));
         }
 
         for (index, trigger, value) in edits {
@@ -192,10 +175,10 @@ impl super::GuiApp {
         ui.add_space(6.0);
         if ui.button("Добавить строку автозамены").clicked() {
             self.state.push_history();
-            self.state
-                .config
-                .hotstrings
-                .push(Hotstring { trigger: String::new(), value: String::new() });
+            self.state.config.hotstrings.push(Hotstring {
+                trigger: String::new(),
+                value: String::new(),
+            });
         }
 
         ui.add_space(4.0);

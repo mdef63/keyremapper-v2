@@ -20,14 +20,18 @@ const MUTEX_NAME: &str = r"Local\KeyRemapper_SingleInstance";
 /// GUI посылает его после успешного сохранения, перехват — слушает.
 pub const RELOAD_EVENT_NAME: &str = r"Local\KeyRemapper_Reload";
 
+/// Имя события подтверждения перезагрузки: работающий перехват
+/// выставляет его после того, как перечитал конфигурацию.
+pub const RELOAD_ACK_EVENT_NAME: &str = r"Local\KeyRemapper_ReloadAck";
+
 #[cfg(windows)]
 mod windows_impl {
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicPtr, Ordering};
 
+    use windows::core::PCWSTR;
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
-    use windows::core::PCWSTR;
 
     /// Дескриптор мьютекса хранится в статике до конца процесса.
     ///
@@ -38,7 +42,10 @@ mod windows_impl {
     /// Занимает именованный мьютекс. Возвращает false, если перехват уже запущен.
     pub(super) fn acquire() -> bool {
         // Имя мьютекса передаётся как UTF-16C с завершающим нулём.
-        let name: Vec<u16> = super::MUTEX_NAME.encode_utf16().chain(std::iter::once(0)).collect();
+        let name: Vec<u16> = super::MUTEX_NAME
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
 
         unsafe {
             // `bInitialOwner: false` — не захватываем владение сразу: владение
@@ -89,11 +96,11 @@ pub fn ensure_single_instance() -> bool {
 
 #[cfg(windows)]
 mod windows_extra {
+    use windows::core::PCWSTR;
     use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
     use windows::Win32::System::Threading::{
-        CreateEventW, OpenEventW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE, EVENT_MODIFY_STATE,
+        CreateEventW, OpenEventW, OpenMutexW, EVENT_MODIFY_STATE, SYNCHRONIZATION_SYNCHRONIZE,
     };
-    use windows::core::PCWSTR;
 
     fn to_wide(name: &str) -> Vec<u16> {
         name.encode_utf16().chain(std::iter::once(0)).collect()
@@ -105,7 +112,11 @@ mod windows_extra {
     pub fn is_running() -> bool {
         let name = to_wide(super::MUTEX_NAME);
         unsafe {
-            match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR::from_raw(name.as_ptr())) {
+            match OpenMutexW(
+                SYNCHRONIZATION_SYNCHRONIZE,
+                false,
+                PCWSTR::from_raw(name.as_ptr()),
+            ) {
                 Ok(handle) => {
                     // Сам мьютекс не закрываем «насовсем»: дескриптор
                     // закрывается сразу, объект остаётся у владельца.
@@ -168,6 +179,49 @@ mod windows_extra {
                 == WAIT_OBJECT_0
         }
     }
+
+    /// Создаёт auto-reset событие подтверждения перезагрузки (для потока
+    /// перехвата). Сигнал живёт до следующего ожидания GUI.
+    pub fn create_reload_ack_event() -> Option<HANDLE> {
+        let name = to_wide(super::RELOAD_ACK_EVENT_NAME);
+        unsafe {
+            match CreateEventW(None, false, false, PCWSTR::from_raw(name.as_ptr())) {
+                Ok(handle) => Some(handle),
+                Err(err) => {
+                    log::warn!("не удалось создать событие подтверждения перезагрузки: {err}");
+                    None
+                }
+            }
+        }
+    }
+
+    /// Выставляет событие подтверждения после перезагрузки конфигурации.
+    pub fn signal_reload_ack(handle: HANDLE) {
+        unsafe {
+            let _ = windows::Win32::System::Threading::SetEvent(handle);
+        }
+    }
+
+    /// Забирает подтверждение перезагрузки, если оно уже пришло.
+    /// Auto-reset событие сбрасывается самим ожиданием.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    pub fn take_reload_ack() -> bool {
+        use windows::Win32::System::Threading::WaitForSingleObject;
+        let name = to_wide(super::RELOAD_ACK_EVENT_NAME);
+        unsafe {
+            if let Ok(handle) = OpenEventW(
+                SYNCHRONIZATION_SYNCHRONIZE,
+                false,
+                PCWSTR::from_raw(name.as_ptr()),
+            ) {
+                let signaled = WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
+                let _ = windows::Win32::Foundation::CloseHandle(handle);
+                signaled
+            } else {
+                false
+            }
+        }
+    }
 }
 
 /// Запущен ли уже перехват клавиш (для статуса в GUI).
@@ -202,6 +256,31 @@ pub fn wait_reload(handle: windows::Win32::Foundation::HANDLE) -> bool {
 pub fn signal_reload() {
     #[cfg(windows)]
     windows_extra::signal_reload();
+}
+
+/// Создаёт событие подтверждения перезагрузки (Windows).
+#[cfg(windows)]
+pub fn create_reload_ack_event() -> Option<windows::Win32::Foundation::HANDLE> {
+    windows_extra::create_reload_ack_event()
+}
+
+/// Выставляет подтверждение перезагрузки (Windows).
+#[cfg(windows)]
+pub fn signal_reload_ack(handle: windows::Win32::Foundation::HANDLE) {
+    windows_extra::signal_reload_ack(handle);
+}
+
+/// Забирает подтверждение перезагрузки; на других платформах — false.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+pub fn take_reload_ack() -> bool {
+    #[cfg(windows)]
+    {
+        windows_extra::take_reload_ack()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
 
 #[cfg(test)]
@@ -253,7 +332,9 @@ mod tests {
     fn mutex_name_contains_no_invalid_chars() {
         // Служебные символы ломают имя именованного объекта Windows.
         assert!(!MUTEX_NAME.contains('\0'));
-        assert!(MUTEX_NAME.chars().all(|c| !matches!(c, '"' | '\'' | '*' | '<' | '>' | '?')));
+        assert!(MUTEX_NAME
+            .chars()
+            .all(|c| !matches!(c, '"' | '\'' | '*' | '<' | '>' | '?')));
         // После префикса `Local\` должно остаться непустое имя.
         assert_eq!(&MUTEX_NAME["Local\\".len()..], "KeyRemapper_SingleInstance");
     }

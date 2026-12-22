@@ -12,8 +12,8 @@ use crate::config::Theme;
 pub fn system_prefers_dark() -> Option<bool> {
     use windows::core::PCWSTR;
     use windows::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_READ, REG_VALUE_TYPE, RegCloseKey, RegOpenKeyExW,
-        RegQueryValueExW,
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+        REG_VALUE_TYPE,
     };
 
     fn to_wide(value: &str) -> Vec<u16> {
@@ -33,7 +33,13 @@ pub fn system_prefers_dark() -> Option<bool> {
 
     let mut key = HKEY::default();
     let hr = unsafe {
-        RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(key_path.as_ptr()), 0, KEY_READ, &mut key)
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key_path.as_ptr()),
+            0,
+            KEY_READ,
+            &mut key,
+        )
     };
     if !hr.is_ok() {
         return None;

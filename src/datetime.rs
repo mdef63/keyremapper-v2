@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 
-use anyhow::{Result, anyhow};
+use anyhow::{anyhow, Result};
 use chrono::{DateTime, Datelike, Local, Weekday};
 
 /// Пресет формата даты/времени для меню.
@@ -12,16 +12,46 @@ pub struct FormatPreset {
 
 /// Поддерживаемые форматы. `%A`, `%a`, `%B` и `%b` выводятся на русском языке.
 pub const FORMATS: &[FormatPreset] = &[
-    FormatPreset { format: "%Y-%m-%d", description: "Год-Месяц-День — 2026-12-13" },
-    FormatPreset { format: "%d.%m.%Y", description: "День.Месяц.Год — 13.12.2026" },
-    FormatPreset { format: "%d.%m.%Y %H:%M", description: "День.Месяц.Год Час:Минута" },
-    FormatPreset { format: "%d/%m/%Y %H:%M", description: "День/Месяц/Год Час:Минута" },
-    FormatPreset { format: "%d.%m.%Y %H:%M:%S", description: "День.Месяц.Год Час:Минута:Секунда" },
-    FormatPreset { format: "%Y-%m-%dT%H:%M:%S", description: "ISO 8601 без смещения" },
-    FormatPreset { format: "%Y-%m-%dT%H:%M:%S%:z", description: "ISO 8601 со смещением пояса" },
-    FormatPreset { format: "%H:%M:%S", description: "Только время" },
-    FormatPreset { format: "%d %B %Y", description: "13 декабря 2026" },
-    FormatPreset { format: "%d %B %Y, %A %H:%M", description: "Полный: 13 декабря 2026, Воскресенье 14:30" },
+    FormatPreset {
+        format: "%Y-%m-%d",
+        description: "Год-Месяц-День — 2026-12-13",
+    },
+    FormatPreset {
+        format: "%d.%m.%Y",
+        description: "День.Месяц.Год — 13.12.2026",
+    },
+    FormatPreset {
+        format: "%d.%m.%Y %H:%M",
+        description: "День.Месяц.Год Час:Минута",
+    },
+    FormatPreset {
+        format: "%d/%m/%Y %H:%M",
+        description: "День/Месяц/Год Час:Минута",
+    },
+    FormatPreset {
+        format: "%d.%m.%Y %H:%M:%S",
+        description: "День.Месяц.Год Час:Минута:Секунда",
+    },
+    FormatPreset {
+        format: "%Y-%m-%dT%H:%M:%S",
+        description: "ISO 8601 без смещения",
+    },
+    FormatPreset {
+        format: "%Y-%m-%dT%H:%M:%S%:z",
+        description: "ISO 8601 со смещением пояса",
+    },
+    FormatPreset {
+        format: "%H:%M:%S",
+        description: "Только время",
+    },
+    FormatPreset {
+        format: "%d %B %Y",
+        description: "13 декабря 2026",
+    },
+    FormatPreset {
+        format: "%d %B %Y, %A %H:%M",
+        description: "Полный: 13 декабря 2026, Воскресенье 14:30",
+    },
 ];
 
 const WEEKDAYS: [&str; 7] = [
@@ -52,18 +82,7 @@ const MONTHS: [&str; 12] = [
 ];
 
 const MONTHS_SHORT: [&str; 12] = [
-    "янв",
-    "фев",
-    "мар",
-    "апр",
-    "мая",
-    "июн",
-    "июл",
-    "авг",
-    "сен",
-    "окт",
-    "ноя",
-    "дек",
+    "янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек",
 ];
 
 fn capitalize(word: &str) -> String {
@@ -128,12 +147,8 @@ fn append_segment(result: &mut String, segment: &str, dt: &DateTime<Local>) -> R
     if segment.is_empty() {
         return Ok(());
     }
-    write!(result, "{}", dt.format(segment)).map_err(|_| {
-        anyhow!(
-            "некорректный формат даты/времени: {}",
-            segment.trim()
-        )
-    })
+    write!(result, "{}", dt.format(segment))
+        .map_err(|_| anyhow!("некорректный формат даты/времени: {}", segment.trim()))
 }
 
 /// Текущее время в заданном формате.
@@ -159,18 +174,33 @@ mod tests {
         let dt = fixed();
         assert_eq!(render_datetime("%Y-%m-%d", &dt).unwrap(), "2026-12-13");
         assert_eq!(render_datetime("%d.%m.%Y", &dt).unwrap(), "13.12.2026");
-        assert_eq!(render_datetime("%d.%m.%Y %H:%M", &dt).unwrap(), "13.12.2026 14:30");
-        assert_eq!(render_datetime("%d/%m/%Y %H:%M", &dt).unwrap(), "13/12/2026 14:30");
+        assert_eq!(
+            render_datetime("%d.%m.%Y %H:%M", &dt).unwrap(),
+            "13.12.2026 14:30"
+        );
+        assert_eq!(
+            render_datetime("%d/%m/%Y %H:%M", &dt).unwrap(),
+            "13/12/2026 14:30"
+        );
         assert_eq!(render_datetime("%H:%M:%S", &dt).unwrap(), "14:30:05");
     }
 
     #[test]
     fn renders_iso_8601() {
         let dt = fixed();
-        assert_eq!(render_datetime("%Y-%m-%dT%H:%M:%S", &dt).unwrap(), "2026-12-13T14:30:05");
+        assert_eq!(
+            render_datetime("%Y-%m-%dT%H:%M:%S", &dt).unwrap(),
+            "2026-12-13T14:30:05"
+        );
         let with_offset = render_datetime("%Y-%m-%dT%H:%M:%S%:z", &dt).unwrap();
-        assert!(with_offset.starts_with("2026-12-13T14:30:05"), "{with_offset}");
-        assert!(with_offset.contains('+') || with_offset.contains('-'), "{with_offset}");
+        assert!(
+            with_offset.starts_with("2026-12-13T14:30:05"),
+            "{with_offset}"
+        );
+        assert!(
+            with_offset.contains('+') || with_offset.contains('-'),
+            "{with_offset}"
+        );
     }
 
     #[test]
@@ -213,7 +243,11 @@ mod tests {
         let dt = fixed();
         for preset in FORMATS {
             let rendered = render_datetime(preset.format, &dt);
-            assert!(rendered.is_ok(), "формат {:?} не отформатировался", preset.format);
+            assert!(
+                rendered.is_ok(),
+                "формат {:?} не отформатировался",
+                preset.format
+            );
             assert!(!rendered.unwrap().is_empty());
         }
     }

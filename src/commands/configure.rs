@@ -41,8 +41,8 @@ impl Session {
                     "Файл конфигурации не прошёл проверку: {error}"
                 )));
 
-                let create = console::confirm("Создать новый конфигурационный файл?", true)
-                    .unwrap_or(false);
+                let create =
+                    console::confirm("Создать новый конфигурационный файл?", true).unwrap_or(false);
                 if !create {
                     console::print_line("Начинаем с конфигурации по умолчанию.");
                 }
@@ -58,13 +58,13 @@ impl Session {
                         console::green("Резервная копия сохранена:"),
                         console::dim(&backup_path.display().to_string())
                     )),
-                    None => console::print_line(&console::red(
-                        "Резервную копию создать не удалось.",
-                    )),
+                    None => {
+                        console::print_line(&console::red("Резервную копию создать не удалось."))
+                    }
                 }
 
-                let create = console::confirm("Создать новый конфигурационный файл?", true)
-                    .unwrap_or(false);
+                let create =
+                    console::confirm("Создать новый конфигурационный файл?", true).unwrap_or(false);
                 if !create {
                     console::print_line("Начинаем с конфигурации по умолчанию.");
                 }
@@ -191,11 +191,10 @@ fn print_key_list(config: &Config) {
     console::print_line(&console::rule(48));
     for key in KeyId::ALL {
         match config.remappings.get(&key) {
-            Some(remapping) => console::print_line(&format!("  {key:>3} — {}", remapping.describe())),
-            None => console::print_line(&format!(
-                "  {key:>3} — {}",
-                console::dim("не назначено")
-            )),
+            Some(remapping) => {
+                console::print_line(&format!("  {key:>3} — {}", remapping.describe()))
+            }
+            None => console::print_line(&format!("  {key:>3} — {}", console::dim("не назначено"))),
         }
     }
 }
@@ -235,7 +234,8 @@ fn set_text(session: &mut Session, key: KeyId) -> Result<Flow> {
 
 fn set_char_from_list(session: &mut Session, key: KeyId) -> Result<Flow> {
     print_catalog();
-    let Some(number) = console::read_number_in_range("Номер символа: ", 1, CATALOG.len()) else {
+    let Some(number) = console::read_number_in_range("Номер символа: ", 1, CATALOG.len())
+    else {
         return Ok(Flow::Stop);
     };
 
@@ -261,10 +261,7 @@ fn set_char_from_list(session: &mut Session, key: KeyId) -> Result<Flow> {
 
 fn set_char_by_code(session: &mut Session, key: KeyId) -> Result<Flow> {
     console::print_line("Примеры ввода: 0x20BD, U+20BD, \\u20BD, 8364 или сам символ.");
-    let Some(raw) = console::read_text(
-        "Код или символ: ",
-        false,
-    ) else {
+    let Some(raw) = console::read_text("Код или символ: ", false) else {
         return Ok(Flow::Stop);
     };
 
@@ -293,7 +290,8 @@ fn set_char_by_code(session: &mut Session, key: KeyId) -> Result<Flow> {
 
 fn set_datetime(session: &mut Session, key: KeyId) -> Result<Flow> {
     print_formats();
-    let Some(number) = console::read_number_in_range("Номер формата: ", 1, FORMATS.len()) else {
+    let Some(number) = console::read_number_in_range("Номер формата: ", 1, FORMATS.len())
+    else {
         return Ok(Flow::Stop);
     };
 
@@ -323,7 +321,9 @@ fn remove_mapping(session: &mut Session, key: KeyId) -> Result<Flow> {
     }
 
     session.mark_dirty();
-    console::print_line(&format!("Назначение для клавиши {key} удалено. Не забудьте сохранить."));
+    console::print_line(&format!(
+        "Назначение для клавиши {key} удалено. Не забудьте сохранить."
+    ));
     Ok(Flow::Continue)
 }
 
@@ -378,7 +378,9 @@ fn manage_targets(session: &mut Session) -> Result<Flow> {
         console::print_line("");
         console::print_line(&console::bold("=== Целевые процессы ==="));
         if session.config.target_processes.is_empty() {
-            console::print_line(&console::dim("Сейчас список пуст — перехват работает глобально."));
+            console::print_line(&console::dim(
+                "Сейчас список пуст — перехват работает глобально.",
+            ));
         } else {
             for (index, filter) in session.config.target_processes.iter().enumerate() {
                 console::print_line(&format!("  {}. {}", index + 1, filter.describe()));
@@ -392,7 +394,8 @@ fn manage_targets(session: &mut Session) -> Result<Flow> {
         console::print_line("  5. Очистить список (работать глобально)");
         console::print_line("  0. Назад");
 
-        let Some(choice) = console::read_number_in_range("Выбор: ", 0, TARGETS_MENU_SIZE) else {
+        let Some(choice) = console::read_number_in_range("Выбор: ", 0, TARGETS_MENU_SIZE)
+        else {
             return Ok(Flow::Stop);
         };
 
@@ -450,13 +453,17 @@ fn add_target_manually(session: &mut Session) -> Result<Flow> {
     };
 
     if filter.is_empty() {
-        console::print_line(&console::yellow("Не заполнено ни одно поле, фильтр не добавлен."));
+        console::print_line(&console::yellow(
+            "Не заполнено ни одно поле, фильтр не добавлен.",
+        ));
         return Ok(Flow::Continue);
     }
 
     if let Some(pattern) = filter.title_regex.as_deref() {
         if let Err(err) = regex::Regex::new(pattern) {
-            console::print_line(&console::red(&format!("Некорректное регулярное выражение: {err}")));
+            console::print_line(&console::red(&format!(
+                "Некорректное регулярное выражение: {err}"
+            )));
             return Ok(Flow::Continue);
         }
     }
@@ -471,7 +478,9 @@ fn add_target_from_running(session: &mut Session) -> Result<Flow> {
     let processes = match process_info::default_provider().running_processes() {
         Ok(processes) => processes,
         Err(err) => {
-            console::print_line(&console::red(&format!("Не удалось получить список процессов: {err:#}")));
+            console::print_line(&console::red(&format!(
+                "Не удалось получить список процессов: {err:#}"
+            )));
             return Ok(Flow::Continue);
         }
     };
@@ -482,7 +491,8 @@ fn add_target_from_running(session: &mut Session) -> Result<Flow> {
     }
 
     print_processes(&processes);
-    let Some(number) = console::read_number_in_range("Номер процесса: ", 1, processes.len()) else {
+    let Some(number) = console::read_number_in_range("Номер процесса: ", 1, processes.len())
+    else {
         return Ok(Flow::Stop);
     };
 
@@ -501,18 +511,25 @@ fn add_target_from_running(session: &mut Session) -> Result<Flow> {
 
     if let Some(pattern) = clean(&title_regex) {
         if let Err(err) = regex::Regex::new(&pattern) {
-            console::print_line(&console::red(&format!("Некорректное регулярное выражение: {err}")));
+            console::print_line(&console::red(&format!(
+                "Некорректное регулярное выражение: {err}"
+            )));
             return Ok(Flow::Continue);
         }
     }
 
     let already_present = session.config.target_processes.iter().any(|filter| {
-        filter.name.as_deref().is_some_and(|name| {
-            name.trim().eq_ignore_ascii_case(entry.name.trim())
-        })
+        filter
+            .name
+            .as_deref()
+            .is_some_and(|name| name.trim().eq_ignore_ascii_case(entry.name.trim()))
     });
     if already_present {
-        console::print_line(&format!("{} {}", console::yellow("Процесс уже есть в списке:"), entry.name));
+        console::print_line(&format!(
+            "{} {}",
+            console::yellow("Процесс уже есть в списке:"),
+            entry.name
+        ));
         return Ok(Flow::Continue);
     }
 
@@ -536,9 +553,11 @@ fn remove_target(session: &mut Session) -> Result<Flow> {
     }
 
     show_targets(&session.config);
-    let Some(number) =
-        console::read_number_in_range("Номер фильтра для удаления: ", 1, session.config.target_processes.len())
-    else {
+    let Some(number) = console::read_number_in_range(
+        "Номер фильтра для удаления: ",
+        1,
+        session.config.target_processes.len(),
+    ) else {
         return Ok(Flow::Stop);
     };
 
@@ -549,7 +568,10 @@ fn remove_target(session: &mut Session) -> Result<Flow> {
 
     let removed = session.config.target_processes.remove(number - 1);
     session.mark_dirty();
-    console::print_line(&console::green(&format!("Фильтр удалён: {}", removed.describe())));
+    console::print_line(&console::green(&format!(
+        "Фильтр удалён: {}",
+        removed.describe()
+    )));
     console::print_line("Не забудьте сохранить.");
     Ok(Flow::Continue)
 }
@@ -568,7 +590,9 @@ fn clear_targets(session: &mut Session) -> Result<Flow> {
         Some(true) => {
             session.config.target_processes.clear();
             session.mark_dirty();
-            console::print_line(&console::green("Список очищен. Перехват работает глобально. Не забудьте сохранить."));
+            console::print_line(&console::green(
+                "Список очищен. Перехват работает глобально. Не забудьте сохранить.",
+            ));
         }
         _ => console::print_line("Отменено."),
     }
@@ -596,7 +620,8 @@ fn manage_settings(session: &mut Session) -> Result<Flow> {
         ));
         console::print_line("  0. Назад");
 
-        let Some(choice) = console::read_number_in_range("Выбор: ", 0, SETTINGS_MENU_SIZE) else {
+        let Some(choice) = console::read_number_in_range("Выбор: ", 0, SETTINGS_MENU_SIZE)
+        else {
             return Ok(Flow::Stop);
         };
 
@@ -606,14 +631,17 @@ fn manage_settings(session: &mut Session) -> Result<Flow> {
                     "Уровни: {}",
                     crate::config::Settings::LEVELS.join(", ")
                 ));
-                let Some(level) = console::read_text("Уровень журнала: ", false) else {
+                let Some(level) = console::read_text("Уровень журнала: ", false)
+                else {
                     return Ok(Flow::Stop);
                 };
                 let normalized = level.trim().to_ascii_lowercase();
                 if crate::config::Settings::is_valid_level(&normalized) {
                     session.config.settings.log_level = normalized;
                     session.mark_dirty();
-                    console::print_line(&console::green("Уровень журнала изменён. Не забудьте сохранить."));
+                    console::print_line(&console::green(
+                        "Уровень журнала изменён. Не забудьте сохранить.",
+                    ));
                 } else {
                     console::print_line(&console::red("Неизвестный уровень журнала."));
                 }
@@ -654,9 +682,15 @@ fn on_off(value: bool) -> String {
 fn show_config(session: &Session) {
     console::print_line("");
     console::print_line(&console::bold("=== Конфигурация ==="));
-    console::print_line(&format!("Файл: {}", console::dim(&session.path.display().to_string())));
+    console::print_line(&format!(
+        "Файл: {}",
+        console::dim(&session.path.display().to_string())
+    ));
     console::print_line(&format!("Версия схемы: {}", session.config.version));
-    console::print_line(&format!("Уровень журнала: {}", session.config.settings.log_level));
+    console::print_line(&format!(
+        "Уровень журнала: {}",
+        session.config.settings.log_level
+    ));
     console::print_line(&format!(
         "Перечитывать при изменении: {}",
         on_off(session.config.settings.reload_config_on_change)

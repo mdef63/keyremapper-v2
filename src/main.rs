@@ -11,9 +11,9 @@ mod hook;
 mod hotkey;
 #[cfg(windows)]
 mod hotstring;
+mod input;
 #[cfg(windows)]
 mod kbdhook;
-mod input;
 mod launcher;
 mod logging;
 mod matcher;
@@ -49,7 +49,11 @@ fn main() {
     }
 
     let result: anyhow::Result<()> = match cli.command {
-        Some(Command::Configure { config, profile, gui }) => {
+        Some(Command::Configure {
+            config,
+            profile,
+            gui,
+        }) => {
             #[cfg(feature = "gui")]
             if gui {
                 if let Err(err) = run_gui(config.as_deref(), profile.as_deref()) {
@@ -78,13 +82,22 @@ fn main() {
                     std::process::exit(1);
                 }
             }
-            commands::run::execute(config.as_deref(), profile.as_deref(), watch_config, minimized)
+            commands::run::execute(
+                config.as_deref(),
+                profile.as_deref(),
+                watch_config,
+                minimized,
+            )
         }
         Some(Command::ListProcesses { config }) => {
             commands::list_processes::execute(config.as_deref(), None)
         }
         Some(Command::Autostart { enable, disable }) => autostart_command(enable, disable),
-        Some(Command::Doctor { config, profile, json }) => {
+        Some(Command::Doctor {
+            config,
+            profile,
+            json,
+        }) => {
             match commands::doctor::execute(config.as_deref(), profile.as_deref(), json) {
                 Ok(true) => Ok(()),
                 // Проблемы найдены: код возврата 1 (сообщения уже напечатаны).
@@ -95,12 +108,16 @@ fn main() {
                 }
             }
         }
-        Some(Command::Export { config, profile, to }) => {
-            commands::export::execute(config.as_deref(), profile.as_deref(), &to)
-        }
-        Some(Command::Import { file, config, profile }) => {
-            commands::import::execute(&file, config.as_deref(), profile.as_deref())
-        }
+        Some(Command::Export {
+            config,
+            profile,
+            to,
+        }) => commands::export::execute(config.as_deref(), profile.as_deref(), &to),
+        Some(Command::Import {
+            file,
+            config,
+            profile,
+        }) => commands::import::execute(&file, config.as_deref(), profile.as_deref()),
         Some(Command::Profiles) => {
             let profiles = config::Config::list_profiles();
             if profiles.is_empty() {
@@ -194,9 +211,7 @@ fn run_gui(config_path: Option<&std::path::Path>, profile: Option<&str>) -> anyh
         // сообщаем причину и завершаемся с ошибкой.
         config::LoadOutcome::Invalid { error } => {
             eprintln!("Файл конфигурации не прошёл проверку: {error}");
-            return Err(anyhow::anyhow!(
-                "конфигурация не прошла проверку: {error}"
-            ));
+            return Err(anyhow::anyhow!("конфигурация не прошла проверку: {error}"));
         }
         _ => {
             eprintln!("Файл конфигурации не найден или повреждён. Создаю новый.");

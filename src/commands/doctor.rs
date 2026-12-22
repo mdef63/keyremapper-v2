@@ -24,10 +24,7 @@ pub(super) fn build_report(input: &DoctorInput) -> (Vec<String>, usize) {
 
     lines.push("=== Диагностика KeyRemapper ===".to_string());
     lines.push(format!("Версия программы: {}", input.program_version));
-    lines.push(format!(
-        "Конфигурация: {}",
-        input.config_path.display()
-    ));
+    lines.push(format!("Конфигурация: {}", input.config_path.display()));
 
     match config::Config::inspect_file(input.config_path) {
         Ok(config::LoadOutcome::Loaded(cfg)) => {
@@ -50,12 +47,13 @@ pub(super) fn build_report(input: &DoctorInput) -> (Vec<String>, usize) {
         }
         Ok(config::LoadOutcome::Missing) => {
             lines.push(
-                "  Состояние: файл не найден (будет создана конфигурация по умолчанию)"
-                    .to_string(),
+                "  Состояние: файл не найден (будет создана конфигурация по умолчанию)".to_string(),
             );
         }
         Ok(config::LoadOutcome::Invalid { error }) => {
-            lines.push(format!("  Состояние: ОШИБКА — файл не прошёл проверку: {error}"));
+            lines.push(format!(
+                "  Состояние: ОШИБКА — файл не прошёл проверку: {error}"
+            ));
             problems += 1;
         }
         Ok(config::LoadOutcome::Corrupted { error, .. }) => {
@@ -134,7 +132,9 @@ pub(super) fn build_json_report(input: &DoctorInput) -> (serde_json::Value, usiz
 
     let mut problems = 0usize;
     let mut config_version = Value::Null;
-    let file_version = raw_version(input.config_path).map(Value::from).unwrap_or(Value::Null);
+    let file_version = raw_version(input.config_path)
+        .map(Value::from)
+        .unwrap_or(Value::Null);
     let mut remappings = 0usize;
     let mut extra_remappings = 0usize;
     let mut hotstrings = 0usize;
@@ -475,7 +475,10 @@ mod tests {
         assert!(joined.contains("Назначений F1–F12: 1"), "{joined}");
         assert!(joined.contains("Дополнительных сочетаний: 1"), "{joined}");
         assert!(joined.contains("Автозамен: 1"), "{joined}");
-        assert!(joined.contains("Резервных копий: 0 (хранится до 10)"), "{joined}");
+        assert!(
+            joined.contains("Резервных копий: 0 (хранится до 10)"),
+            "{joined}"
+        );
         assert!(joined.contains("Размер: 100 Б из 2.0 МБ"), "{joined}");
         assert!(joined.contains("Автозапуск: включён"), "{joined}");
         assert!(joined.contains("Итог: проблем не найдено."), "{joined}");
@@ -515,7 +518,9 @@ mod tests {
         assert_eq!(problems, 0, "{joined}");
         assert!(joined.contains("Состояние: OK"), "{joined}");
         assert!(
-            joined.contains("Версия схемы: 3 (файл: 2 → миграция в памяти, на диск попадёт при сохранении)"),
+            joined.contains(
+                "Версия схемы: 3 (файл: 2 → миграция в памяти, на диск попадёт при сохранении)"
+            ),
             "{joined}"
         );
         assert!(joined.contains("Файл ещё не создан"), "{joined}");
@@ -559,7 +564,10 @@ mod tests {
         let (lines, problems) = build_report(&input);
         let joined = lines.join("\n");
         assert_eq!(problems, 1, "{joined}");
-        assert!(joined.contains("ОШИБКА — файл не прошёл проверку"), "{joined}");
+        assert!(
+            joined.contains("ОШИБКА — файл не прошёл проверку"),
+            "{joined}"
+        );
 
         // Битый JSON — повреждён, .bak не создаётся.
         let corrupted = dir.join("corrupted.json");
@@ -593,7 +601,10 @@ mod tests {
         let (lines, problems) = build_report(&input);
         let joined = lines.join("\n");
         assert_eq!(problems, 1, "{joined}");
-        assert!(joined.contains("Автозапуск: не удалось проверить: нет доступа"), "{joined}");
+        assert!(
+            joined.contains("Автозапуск: не удалось проверить: нет доступа"),
+            "{joined}"
+        );
         assert!(joined.contains("Итог: обнаружено проблем: 1."), "{joined}");
 
         let _ = std::fs::remove_dir_all(&dir);

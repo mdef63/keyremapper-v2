@@ -5,7 +5,7 @@
 //! ([`Modifier::vk`], [`HotkeyKey::vk`] в `config.rs`) используются хуком
 //! клавиатуры для проверки нажатия.
 
-use anyhow::{Result, anyhow};
+use anyhow::{anyhow, Result};
 
 use crate::config::{HotkeyKey, Modifier};
 
@@ -71,10 +71,7 @@ pub fn parse_hotkey(input: &str) -> Result<HotkeySpec> {
         let lower = part.to_ascii_lowercase();
         if let Some(modifier) = modifier_from_name(&lower) {
             if modifiers.contains(&modifier) {
-                return Err(anyhow!(
-                    "повторяющийся модификатор: {}",
-                    modifier.title()
-                ));
+                return Err(anyhow!("повторяющийся модификатор: {}", modifier.title()));
             }
             if modifiers.len() >= 3 {
                 return Err(anyhow!("модификаторов больше трёх (максимум 3)"));
@@ -265,7 +262,9 @@ pub fn is_common_combo(spec: &HotkeySpec) -> bool {
 /// Проверка правил дополнительного сочетания (без дублей и toggle).
 pub fn validate_extra_trigger(spec: &HotkeySpec) -> Result<(), String> {
     if is_reserved_combo(spec) {
-        return Err("сочетание зарезервировано Windows (Ctrl+Alt+Del, Win+L, Ctrl+Shift+Esc)".to_string());
+        return Err(
+            "сочетание зарезервировано Windows (Ctrl+Alt+Del, Win+L, Ctrl+Shift+Esc)".to_string(),
+        );
     }
     if is_function_key(spec.key) {
         return Err("клавиши F1–F12 настраиваются в основной сетке".to_string());
@@ -394,10 +393,7 @@ mod tests {
         );
         assert_eq!(parse_hotkey("Pause").unwrap().key, HotkeyKey::Pause);
         assert_eq!(parse_hotkey("CapsLock").unwrap().key, HotkeyKey::CapsLock);
-        assert_eq!(
-            parse_hotkey("caps_lock").unwrap().key,
-            HotkeyKey::CapsLock
-        );
+        assert_eq!(parse_hotkey("caps_lock").unwrap().key, HotkeyKey::CapsLock);
         assert_eq!(parse_hotkey("caps").unwrap().key, HotkeyKey::CapsLock);
 
         assert_eq!(
@@ -412,10 +408,7 @@ mod tests {
 
     #[test]
     fn parses_media_key_aliases() {
-        assert_eq!(
-            parse_hotkey("volumeup").unwrap().key,
-            HotkeyKey::VolumeUp
-        );
+        assert_eq!(parse_hotkey("volumeup").unwrap().key, HotkeyKey::VolumeUp);
         assert_eq!(parse_hotkey("vol_up").unwrap().key, HotkeyKey::VolumeUp);
         assert_eq!(parse_hotkey("mute").unwrap().key, HotkeyKey::VolumeMute);
         assert_eq!(
@@ -449,7 +442,10 @@ mod tests {
         let ctrl_only = |vk: u32| matches!(vk, 0x11 | 0xA2 | 0xA3);
         assert!(!modifiers_match(&spec, &ctrl_only));
         let ctrl_alt_shift = |vk: u32| {
-            matches!(vk, 0x11 | 0xA2 | 0xA3 | 0x12 | 0xA4 | 0xA5 | 0x10 | 0xA0 | 0xA1)
+            matches!(
+                vk,
+                0x11 | 0xA2 | 0xA3 | 0x12 | 0xA4 | 0xA5 | 0x10 | 0xA0 | 0xA1
+            )
         };
         assert!(!modifiers_match(&spec, &ctrl_alt_shift));
 
@@ -474,7 +470,9 @@ mod tests {
     fn any_modifier_down_checks_all_sides() {
         let nothing = |_vk: u32| false;
         assert!(!any_modifier_down(&nothing));
-        for vk in [0x11, 0xA2, 0xA3, 0x10, 0xA0, 0xA1, 0x12, 0xA4, 0xA5, 0x5B, 0x5C] {
+        for vk in [
+            0x11, 0xA2, 0xA3, 0x10, 0xA0, 0xA1, 0x12, 0xA4, 0xA5, 0x5B, 0x5C,
+        ] {
             let down = move |q: u32| q == vk;
             assert!(
                 any_modifier_down(&down),
@@ -530,7 +528,9 @@ mod tests {
 
     #[test]
     fn common_combos_are_warnings_not_errors() {
-        for combo in ["Ctrl+C", "Ctrl+V", "Ctrl+X", "Ctrl+Z", "Ctrl+A", "Alt+Tab", "Alt+F4"] {
+        for combo in [
+            "Ctrl+C", "Ctrl+V", "Ctrl+X", "Ctrl+Z", "Ctrl+A", "Alt+Tab", "Alt+F4",
+        ] {
             let spec = parse_hotkey(combo).unwrap();
             assert!(
                 is_common_combo(&spec),

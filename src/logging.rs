@@ -266,7 +266,11 @@ mod tests {
         std::fs::write(&path, b"old").unwrap();
         std::fs::write(&rotated, b"stale").unwrap();
         rotate_log(&path).unwrap();
-        assert_eq!(std::fs::read(&rotated).unwrap(), b"old", "копия .1 заменяется");
+        assert_eq!(
+            std::fs::read(&rotated).unwrap(),
+            b"old",
+            "копия .1 заменяется"
+        );
         assert!(!path.exists(), "исходный файл переименован");
         let _ = std::fs::remove_file(&rotated);
     }

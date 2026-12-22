@@ -2,14 +2,12 @@
 
 use eframe::egui;
 
-use crate::config::{
-    ProfileRule, TargetProcess, MAX_PRE_INSERT_DELAY_MS, Settings, Theme,
-};
+use super::keys::{combo_parts, RecorderTarget};
+use crate::config::{ProfileRule, Settings, TargetProcess, Theme, MAX_PRE_INSERT_DELAY_MS};
 use crate::hotkey::parse_hotkey;
 use crate::ui_style::{
-    apply_theme, card, error_label, hint, kbd_combo, section_header, subcard,
+    apply_theme, card, error_label, hint, kbd_combo, section_header, subcard, warning_label,
 };
-use super::keys::{combo_parts, RecorderTarget};
 
 impl super::GuiApp {
     /// Вкладка «Параметры»: оформление, система, ввод и форматы.
@@ -94,7 +92,10 @@ impl super::GuiApp {
             });
             ui.add_space(4.0);
             let mut autostart = self.state.autostart;
-            if ui.checkbox(&mut autostart, "Запускать вместе с Windows").changed() {
+            if ui
+                .checkbox(&mut autostart, "Запускать вместе с Windows")
+                .changed()
+            {
                 let result = if autostart {
                     crate::autostart::register()
                 } else {
@@ -113,38 +114,88 @@ impl super::GuiApp {
                         ));
                     }
                     Err(err) => {
-                        self.state
-                            .set_status((false, format!("Не удалось изменить автозапуск: {err:#}")));
+                        self.state.set_status((
+                            false,
+                            format!("Не удалось изменить автозапуск: {err:#}"),
+                        ));
                     }
                 }
             }
-            hint(ui, "Программа будет запускаться при входе в систему (тихо, в трей)");
+            hint(
+                ui,
+                "Программа будет запускаться при входе в систему (тихо, в трей)",
+            );
             ui.add_space(4.0);
+            let mut reset_hotkey = false;
             ui.horizontal_wrapped(|ui| {
                 ui.label("Горячая клавиша переключения:");
                 let mut toggle_hotkey = self.state.config.settings.toggle_hotkey.clone();
                 if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut toggle_hotkey)
-                            .desired_width(220.0),
-                    )
+                    .add(egui::TextEdit::singleline(&mut toggle_hotkey).desired_width(220.0))
                     .changed()
                 {
                     self.state.config.settings.toggle_hotkey = toggle_hotkey;
                 }
                 self.draw_recorder_button(ui, RecorderTarget::Toggle);
+                let is_default = self.state.config.settings.toggle_hotkey
+                    == crate::hotkey::DEFAULT_TOGGLE_HOTKEY;
+                if ui
+                    .add_enabled(!is_default, egui::Button::new("Сброс"))
+                    .on_hover_text(format!(
+                        "Вернуть сочетание по умолчанию ({})",
+                        crate::hotkey::DEFAULT_TOGGLE_HOTKEY
+                    ))
+                    .clicked()
+                {
+                    reset_hotkey = true;
+                }
             });
-            hint(ui, "Например: Ctrl+Shift+F12 — или нажмите «Записать…» и введите сочетание.");
+            if reset_hotkey {
+                self.state.push_history_coalesced("toggle_hotkey");
+                self.state.config.settings.toggle_hotkey =
+                    crate::hotkey::DEFAULT_TOGGLE_HOTKEY.to_string();
+                self.state.set_status((
+                    true,
+                    format!(
+                        "Горячая клавиша переключения: {}",
+                        crate::hotkey::DEFAULT_TOGGLE_HOTKEY
+                    ),
+                ));
+            }
+            hint(
+                ui,
+                "Например: Ctrl+Shift+F12 — или нажмите «Записать…» и введите сочетание.",
+            );
             match parse_hotkey(self.state.config.settings.toggle_hotkey.trim()) {
-                Ok(spec) => match crate::hotkey::validate_toggle_hotkey(&spec) {
-                    Ok(()) => {
+                Ok(spec) => {
+                    let mut error: Option<String> = None;
+                    if let Err(err) = crate::hotkey::validate_toggle_hotkey(&spec) {
+                        error = Some(format!("Недопустимая горячая клавиша: {err}"));
+                    } else {
+                        let canonical = spec.canonical_label();
+                        if self.state.config.extra_remappings.iter().any(|extra| {
+                            parse_hotkey(&extra.keys)
+                                .map(|other| other.canonical_label() == canonical)
+                                .unwrap_or(false)
+                        }) {
+                            error = Some(format!(
+                                "Сочетание {canonical:?} уже занято дополнительным сочетанием"
+                            ));
+                        }
+                    }
+                    if let Some(err) = error {
+                        error_label(ui, err);
+                    } else {
                         let label = spec.label();
                         kbd_combo(ui, &combo_parts(&label));
+                        if crate::hotkey::is_common_combo(&spec) {
+                            warning_label(
+                                ui,
+                                "Часто используемое сочетание: перехват заблокирует его в других окнах",
+                            );
+                        }
                     }
-                    Err(err) => {
-                        error_label(ui, format!("Недопустимая горячая клавиша: {err}"));
-                    }
-                },
+                }
                 Err(err) => {
                     error_label(ui, format!("Неверная горячая клавиша: {err}"));
                 }
@@ -162,7 +213,10 @@ impl super::GuiApp {
                 &mut self.state.config.settings.reload_config_on_change,
                 "Перечитывать конфиг при изменении файла",
             );
-            ui.checkbox(&mut self.state.config.settings.exclude_own_process, "Игнорировать своё окно");
+            ui.checkbox(
+                &mut self.state.config.settings.exclude_own_process,
+                "Игнорировать своё окно",
+            );
         });
         ui.add_space(12.0);
 
@@ -180,26 +234,22 @@ impl super::GuiApp {
             ui.add_space(6.0);
             let mut pre_delay = self.state.config.settings.pre_insert_delay_ms as i64;
             if ui
-                .add(
-                    egui::DragValue::new(&mut pre_delay)
-                        .speed(10)
-                        .suffix(" мс"),
-                )
+                .add(egui::DragValue::new(&mut pre_delay).speed(10).suffix(" мс"))
                 .changed()
             {
                 self.state.config.settings.pre_insert_delay_ms =
                     pre_delay.clamp(0, MAX_PRE_INSERT_DELAY_MS as i64) as u64;
             }
-            hint(ui, "Пауза после нажатия, чтобы окно успело получить фокус (0 = без паузы)");
+            hint(
+                ui,
+                "Пауза после нажатия, чтобы окно успело получить фокус (0 = без паузы)",
+            );
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 ui.label("Формат даты (например, %d.%m.%Y):");
                 let mut date_format = self.state.config.settings.date_format.clone();
                 if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut date_format)
-                            .desired_width(220.0),
-                    )
+                    .add(egui::TextEdit::singleline(&mut date_format).desired_width(220.0))
                     .changed()
                 {
                     self.state.config.settings.date_format = date_format;
@@ -209,10 +259,7 @@ impl super::GuiApp {
                 ui.label("Формат времени (например, %H:%M):");
                 let mut time_format = self.state.config.settings.time_format.clone();
                 if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut time_format)
-                            .desired_width(220.0),
-                    )
+                    .add(egui::TextEdit::singleline(&mut time_format).desired_width(220.0))
                     .changed()
                 {
                     self.state.config.settings.time_format = time_format;
@@ -250,6 +297,8 @@ impl super::GuiApp {
 
             let mut remove_rule: Option<usize> = None;
             let mut rule_edits: Vec<(usize, String, String)> = Vec::new();
+            let mut pick_rule_process: Option<usize> = None;
+            let profiles = self.profiles.clone();
             let mut first_shown = true;
             for (index, rule) in self.state.config.settings.profile_rules.iter().enumerate() {
                 if !first_shown {
@@ -263,29 +312,60 @@ impl super::GuiApp {
                     subcard(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(format!("{}. {}", index + 1, description));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.button("Удалить").clicked() {
-                                    remove_rule = Some(index);
-                                }
-                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.button("Удалить").clicked() {
+                                        remove_rule = Some(index);
+                                    }
+                                },
+                            );
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label("Процесс:");
                             if ui
-                                .add(
-                                    egui::TextEdit::singleline(&mut name).desired_width(180.0),
-                                )
+                                .add(egui::TextEdit::singleline(&mut name).desired_width(170.0))
                                 .changed()
                             {
                                 rule_edits.push((index, name.clone(), profile.clone()));
                             }
-                            ui.label("Профиль:");
                             if ui
-                                .add(
-                                    egui::TextEdit::singleline(&mut profile).desired_width(140.0),
-                                )
-                                .changed()
+                                .button("Из запущенных…")
+                                .on_hover_text("Выбрать процесс из запущенных")
+                                .clicked()
                             {
+                                pick_rule_process = Some(index);
+                            }
+                            ui.label("Профиль:");
+                            let mut profile_changed = false;
+                            egui::ComboBox::from_id_source(format!("profile_rule_profile_{index}"))
+                                .width(150.0)
+                                .selected_text(if profile.is_empty() {
+                                    "—".to_string()
+                                } else {
+                                    profile.clone()
+                                })
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_value(&mut profile, String::new(), "—")
+                                        .changed()
+                                    {
+                                        profile_changed = true;
+                                    }
+                                    for name in &profiles {
+                                        if ui
+                                            .selectable_value(
+                                                &mut profile,
+                                                name.clone(),
+                                                name.clone(),
+                                            )
+                                            .changed()
+                                        {
+                                            profile_changed = true;
+                                        }
+                                    }
+                                });
+                            if profile_changed {
                                 rule_edits.push((index, name.clone(), profile.clone()));
                             }
                         });
@@ -313,9 +393,18 @@ impl super::GuiApp {
                 self.state.push_history();
                 self.state.config.settings.profile_rules.remove(index);
             }
+            if let Some(index) = pick_rule_process {
+                self.process_picker_kind = super::processes::ProcessListKind::ProfileRule(index);
+                self.processes_picker_open = true;
+                if self.state.processes_cache.is_none() {
+                    self.state.processes_cache = Some(
+                        crate::process_info::collect_running_processes().map_err(|e| e.to_string()),
+                    );
+                }
+            }
             hint(
                 ui,
-                "Процесс ищется без учёта регистра; профиль — имя из списка профилей рядом с основным конфигом.",
+                "Процесс ищется без учёта регистра; профиль выбирается из списка профилей рядом с основным конфигом.",
             );
         });
     }

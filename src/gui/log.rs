@@ -7,8 +7,7 @@ use crate::ui_style::{card, muted, section_header, semibold, tokens};
 /// Сколько последних строк журнала читать за один раз.
 pub(super) const LOG_TAIL_LINES: usize = 200;
 /// Интервал автообновления журнала.
-pub(super) const LOG_REFRESH_INTERVAL: std::time::Duration =
-    std::time::Duration::from_millis(1000);
+pub(super) const LOG_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(1000);
 
 /// Минимальный уровень записей журнала для фильтра.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,13 +156,17 @@ pub(super) fn tokenize_log_line(line: &str) -> Vec<LogToken> {
 /// видимую текст. Ошибки — полужирным цветом ошибки, остальные — своим цветом.
 /// `max_width` ограничивает строки шириной контейнера, чтобы длинные записи
 /// переносились, а не обрезались справа.
-fn log_job(filtered: &str, dark: bool, max_width: f32) -> egui::text::LayoutJob {
+fn log_job(filtered: &str, dark: bool, max_width: f32, wrap: bool) -> egui::text::LayoutJob {
     let t = tokens(dark);
     let mono = egui::FontId::monospace(12.5);
     let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = max_width;
-    // Длинные пути без пробелов тоже переносим, а не теряем за краем.
-    job.wrap.break_anywhere = true;
+    if wrap {
+        job.wrap.max_width = max_width;
+        // Длинные пути без пробелов тоже переносим, а не теряем за краем.
+        job.wrap.break_anywhere = true;
+    } else {
+        job.wrap.max_width = f32::INFINITY;
+    }
     for line in filtered.lines() {
         for token in tokenize_log_line(line) {
             let (font_id, color) = match token.kind {
@@ -183,7 +186,11 @@ fn log_job(filtered: &str, dark: bool, max_width: f32) -> egui::text::LayoutJob 
                 },
             );
         }
-        job.append("\n", 0.0, egui::text::TextFormat::simple(mono.clone(), t.text_muted));
+        job.append(
+            "\n",
+            0.0,
+            egui::text::TextFormat::simple(mono.clone(), t.text_muted),
+        );
     }
     job
 }
@@ -294,9 +301,7 @@ impl super::GuiApp {
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 ui.label("Поиск:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.log_filter_text).desired_width(220.0),
-                );
+                ui.add(egui::TextEdit::singleline(&mut self.log_filter_text).desired_width(220.0));
                 if !self.log_filter_text.trim().is_empty()
                     && ui.button("×").on_hover_text("Очистить фильтр").clicked()
                 {
@@ -311,6 +316,22 @@ impl super::GuiApp {
                     });
                 muted(ui, format!("Показано строк: {shown}"));
             });
+            ui.horizontal_wrapped(|ui| {
+                let only_errors = self.log_filter_level == LogLevelFilter::Error;
+                if ui
+                    .selectable_label(only_errors, "Только ошибки")
+                    .on_hover_text("Переключить фильтр ERROR / все уровни")
+                    .clicked()
+                {
+                    self.log_filter_level = if only_errors {
+                        LogLevelFilter::All
+                    } else {
+                        LogLevelFilter::Error
+                    };
+                }
+                ui.checkbox(&mut self.log_wrap, "Переносить строки");
+                ui.checkbox(&mut self.log_autoscroll, "Автопрокрутка");
+            });
             ui.add_space(6.0);
             // Утопленный контейнер журнала: фон поля ввода, тонкая рамка.
             let t = tokens(ui.visuals().dark_mode);
@@ -320,8 +341,14 @@ impl super::GuiApp {
                 .rounding(egui::Rounding::same(8.0))
                 .inner_margin(egui::Margin::same(10.0))
                 .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
+                    let scroll = if self.log_wrap {
+                        egui::ScrollArea::vertical()
+                    } else {
+                        egui::ScrollArea::both()
+                    };
+                    scroll
                         .auto_shrink([false, false])
+                        .stick_to_bottom(self.log_autoscroll)
                         .show(ui, |ui| {
                             if filtered.trim().is_empty() {
                                 if self.log_text.trim().is_empty() {
@@ -332,11 +359,13 @@ impl super::GuiApp {
                             } else {
                                 // Одна выбираемая метка на весь видимый текст.
                                 let width = ui.available_width().max(120.0);
-                                ui.label(log_job(
+                                let job = log_job(
                                     &filtered,
                                     ui.visuals().dark_mode,
                                     width,
-                                ));
+                                    self.log_wrap,
+                                );
+                                ui.add(egui::Label::new(job).wrap(self.log_wrap).selectable(true));
                             }
                         });
                 });
@@ -389,15 +418,24 @@ mod tests {
 
         assert_eq!(filter_log(&text, "", LogLevelFilter::All), text);
         assert_eq!(filter_log(&text, "", LogLevelFilter::Error), error);
-        assert_eq!(filter_log(&text, "", LogLevelFilter::Warn), format!("{error}\n{warn}"));
-        assert_eq!(filter_log(&text, "", LogLevelFilter::Info), format!("{error}\n{warn}\n{info}"));
+        assert_eq!(
+            filter_log(&text, "", LogLevelFilter::Warn),
+            format!("{error}\n{warn}")
+        );
+        assert_eq!(
+            filter_log(&text, "", LogLevelFilter::Info),
+            format!("{error}\n{warn}\n{info}")
+        );
         // Debug виден в режиме Debug; TRACE и строка без заголовка скрыты.
         assert_eq!(
             filter_log(&text, "", LogLevelFilter::Debug),
             format!("{error}\n{warn}\n{info}\n{debug}")
         );
         // Сочетание уровня и текстового запроса.
-        assert_eq!(filter_log(&text, "предупреждение", LogLevelFilter::Warn), warn);
+        assert_eq!(
+            filter_log(&text, "предупреждение", LogLevelFilter::Warn),
+            warn
+        );
     }
 
     #[test]
@@ -447,9 +485,25 @@ mod tests {
     fn auto_refresh_due_requires_enabled_and_log_tab() {
         let second = std::time::Duration::from_secs(1);
         assert!(auto_refresh_due(true, true, second));
-        assert!(auto_refresh_due(true, true, std::time::Duration::from_millis(1001)));
-        assert!(!auto_refresh_due(true, true, std::time::Duration::from_millis(999)));
-        assert!(!auto_refresh_due(false, true, std::time::Duration::from_secs(5)));
-        assert!(!auto_refresh_due(true, false, std::time::Duration::from_secs(5)));
+        assert!(auto_refresh_due(
+            true,
+            true,
+            std::time::Duration::from_millis(1001)
+        ));
+        assert!(!auto_refresh_due(
+            true,
+            true,
+            std::time::Duration::from_millis(999)
+        ));
+        assert!(!auto_refresh_due(
+            false,
+            true,
+            std::time::Duration::from_secs(5)
+        ));
+        assert!(!auto_refresh_due(
+            true,
+            false,
+            std::time::Duration::from_secs(5)
+        ));
     }
 }

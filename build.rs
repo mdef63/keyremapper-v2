@@ -18,29 +18,33 @@ fn main() {
         } else {
             println!("cargo:rustc-link-arg=-mwindows");
         }
-        embed_icon();
     }
+    embed_resources(gui);
 }
 
-/// Собирает .ico и старается встроить его в exe через ресурсный компилятор.
-/// Если rc.exe/windres недоступны, сборка просто продолжается без иконки —
-/// ошибка здесь не должна ломать сборку.
+/// Собирает ресурсы exe: иконку (только для GUI), VERSIONINFO и manifest
+/// (DPI awareness, long paths, Windows 10/11) и встраивает через rc.exe или
+/// windres. Если компилятор ресурсов недоступен, сборка продолжается без них.
 #[cfg(windows)]
-fn embed_icon() {
+fn embed_resources(gui: bool) {
     let out_dir = match std::env::var("OUT_DIR") {
         Ok(dir) => std::path::PathBuf::from(dir),
         Err(_) => return,
     };
-    let ico_path = out_dir.join("app.ico");
-    if let Err(err) = write_icon(&ico_path) {
-        println!("cargo:warning=не удалось записать app.ico: {err}");
-        return;
+    if gui {
+        let ico_path = out_dir.join("app.ico");
+        if let Err(err) = write_icon(&ico_path) {
+            println!("cargo:warning=не удалось записать app.ico: {err}");
+            return;
+        }
     }
+    let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
     let rc_path = out_dir.join("app.rc");
-    if let Err(err) = std::fs::write(&rc_path, "1 ICON \"app.ico\"\n") {
+    if let Err(err) = std::fs::write(&rc_path, rc_source(gui, &version)) {
         println!("cargo:warning=не удалось записать app.rc: {err}");
         return;
     }
+    println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
 
     // Сначала пробуем компилятор, соответствующий целевому окружению,
     // затем второй как запасной вариант.
@@ -70,7 +74,38 @@ fn embed_icon() {
 }
 
 #[cfg(not(windows))]
-fn embed_icon() {}
+fn embed_resources(_gui: bool) {}
+
+/// Исходник .rc: иконка (для GUI), VERSIONINFO и manifest.
+/// Строки только ASCII — так одинаково понимают и rc.exe, и windres.
+fn rc_source(gui: bool, version: &str) -> String {
+    let (v1, v2, v3, v4) = version_numbers(version);
+    let mut rc = String::new();
+    if gui {
+        rc.push_str("1 ICON \"app.ico\"\n");
+    }
+    rc.push_str(&format!(
+        "1 VERSIONINFO\nFILEVERSION {v1},{v2},{v3},{v4}\nPRODUCTVERSION {v1},{v2},{v3},{v4}\nFILEFLAGSMASK 0x3fL\nFILEFLAGS 0x0L\nFILEOS 0x40004L\nFILETYPE 0x1L\nFILESUBTYPE 0x0L\nBEGIN\n  BLOCK \"StringFileInfo\"\n  BEGIN\n    BLOCK \"040904b0\"\n    BEGIN\n      VALUE \"CompanyName\", \"mdef63\"\n      VALUE \"FileDescription\", \"KeyRemapper - F1-F12 key remapper\"\n      VALUE \"FileVersion\", \"{version}\"\n      VALUE \"InternalName\", \"keyremapper\"\n      VALUE \"LegalCopyright\", \"MIT License\"\n      VALUE \"OriginalFilename\", \"keyremapper.exe\"\n      VALUE \"ProductName\", \"KeyRemapper\"\n      VALUE \"ProductVersion\", \"{version}\"\n    END\n  END\n  BLOCK \"VarFileInfo\"\n  BEGIN\n    VALUE \"Translation\", 0x409, 1200\n  END\nEND\n"
+    ));
+    rc
+}
+
+/// Превращает версию пакета (2.0.1 и т. п.) в четвёрку чисел VERSIONINFO.
+fn version_numbers(version: &str) -> (u16, u16, u16, u16) {
+    let mut parts = version.split('.').map(|part| {
+        part.chars()
+            .take_while(|ch| ch.is_ascii_digit())
+            .collect::<String>()
+            .parse::<u16>()
+            .unwrap_or(0)
+    });
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
 
 /// Компилирует .rc через rc.exe (MSVC), возвращает путь к .res.
 #[cfg(windows)]

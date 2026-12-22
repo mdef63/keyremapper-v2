@@ -9,7 +9,12 @@ use crate::single_instance;
 
 use super::resolve_config_path;
 
-pub fn execute(config: Option<&Path>, profile: Option<&str>, watch_config: bool, minimized: bool) -> Result<()> {
+pub fn execute(
+    config: Option<&Path>,
+    profile: Option<&str>,
+    watch_config: bool,
+    minimized: bool,
+) -> Result<()> {
     // Защита от повторного запуска перехвата: два экземпляра поставили бы
     // по себе hook клавиш, и каждое нажатие обрабатывалось бы дважды.
     // GUI-редактор hook не ставит, поэтому guard проверяется только здесь.
@@ -19,5 +24,10 @@ pub fn execute(config: Option<&Path>, profile: Option<&str>, watch_config: bool,
     }
 
     let path = resolve_config_path(config, profile);
-    hook::run(&path, watch_config, minimized, process_info::default_provider())
+    hook::run(
+        &path,
+        watch_config,
+        minimized,
+        process_info::default_provider(),
+    )
 }

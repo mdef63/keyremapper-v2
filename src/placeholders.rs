@@ -83,7 +83,10 @@ pub fn expand_with(text: &str, settings: &Settings, selection: Option<&str>) -> 
 /// `index`. Возвращает готовый текст и позицию сразу за закрывающим `%`.
 /// `None` — последовательность не разобрана (оставить как есть).
 fn parse_inline_datetime(chars: &[char], index: usize) -> Option<(String, usize)> {
-    for (prefix, token) in [(DATE_INLINE_PREFIX, DATE_TOKEN), (TIME_INLINE_PREFIX, TIME_TOKEN)] {
+    for (prefix, token) in [
+        (DATE_INLINE_PREFIX, DATE_TOKEN),
+        (TIME_INLINE_PREFIX, TIME_TOKEN),
+    ] {
         let prefix_start = index + 1;
         let prefix_len = prefix.chars().count();
         if chars.len() < prefix_start + prefix_len {
@@ -254,7 +257,10 @@ mod tests {
         assert_eq!(expand("%DATE:%d.%m.%Y%", &settings()), expected);
         // Формат на месте соседствует с обычными токенами.
         let expanded = expand("Год: %DATE:%Y%", &settings());
-        assert!(expanded.starts_with(&format!("Год: {}", now.format("%Y"))), "{expanded}");
+        assert!(
+            expanded.starts_with(&format!("Год: {}", now.format("%Y"))),
+            "{expanded}"
+        );
     }
 
     #[test]
@@ -304,11 +310,7 @@ mod tests {
 
     #[test]
     fn selection_and_inline_formats_combine() {
-        let combined = expand_with(
-            "%DATE:%Y% — %SELECTION%",
-            &settings(),
-            Some("текст"),
-        );
+        let combined = expand_with("%DATE:%Y% — %SELECTION%", &settings(), Some("текст"));
         let year = chrono::Local::now().format("%Y").to_string();
         assert_eq!(combined, format!("{year} — текст"));
     }

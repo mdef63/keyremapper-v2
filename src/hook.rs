@@ -11,7 +11,7 @@ use rdev::{Event, EventType, Key};
 use crate::config::{Config, KeyId, LoadOutcome, ProfileRule, Remapping, Step};
 use crate::console;
 use crate::datetime;
-use crate::hotkey::{HotkeySpec, parse_hotkey};
+use crate::hotkey::{parse_hotkey, HotkeySpec};
 use crate::hotstring::HotstringDecision;
 use crate::input::{Action, TextInjector};
 use crate::process_info::{ForegroundInfo, ForegroundProvider};
@@ -160,12 +160,14 @@ pub fn run(
 
     // Привязка профилей к приложениям: при смене активного окна
     // конфигурация переключается на профиль из `settings.profile_rules`.
+    let manual_profile: Arc<Mutex<Option<Option<String>>>> = Arc::new(Mutex::new(None));
     spawn_profile_watcher(
         config_path.to_path_buf(),
         Arc::clone(&shared),
         Arc::clone(&hotkey_spec),
         Arc::clone(&tray_notifications),
         Arc::clone(&provider),
+        Arc::clone(&manual_profile),
     );
 
     let (sender, receiver) = mpsc::channel::<HookEvent>();
@@ -181,9 +183,13 @@ pub fn run(
                 .map(|spec| spec.label())
                 .unwrap_or_else(|err| err.into_inner().label())
         ));
-        console::print_line("Значок в трее: правый клик — меню, двойной клик — переключить перехват.");
+        console::print_line(
+            "Значок в трее: правый клик — меню, двойной клик — переключить перехват.",
+        );
         console::print_line("Ctrl+C игнорируется — программа продолжает работать.");
-        console::print_line("Для выхода используйте меню значка в трее или завершите процесс извне.");
+        console::print_line(
+            "Для выхода используйте меню значка в трее или завершите процесс извне.",
+        );
         console::print_line(&format!(
             "Журнал: {}",
             crate::config::default_log_path().display()
@@ -207,6 +213,12 @@ pub fn run(
         let config = Arc::clone(&shared);
         let provider = Arc::clone(&provider);
         let hotstring_state = Arc::new(Mutex::new(crate::hotstring::HotstringState::default()));
+        let manual_for_tray = Arc::clone(&manual_profile);
+        let profile_switch: Box<dyn Fn(Option<String>) + Send + Sync> = Box::new(move |name| {
+            *manual_for_tray
+                .lock()
+                .unwrap_or_else(|err| err.into_inner()) = Some(name);
+        });
         crate::kbdhook::run(
             move |raw: RawKeyDown| -> RawDecision {
                 raw_key_handler(raw, &hotstring_state, &config, provider.as_ref())
@@ -216,6 +228,7 @@ pub fn run(
             Arc::clone(&hotkey_spec),
             Arc::clone(&tray_notifications),
             config_path.to_path_buf(),
+            Some(profile_switch),
         )
     }
 
@@ -273,9 +286,7 @@ fn reload_config(
                 }
             }
             let parsed = parse_hotkey_spec(&toggle_hotkey);
-            *hotkey_spec
-                .write()
-                .unwrap_or_else(|err| err.into_inner()) = parsed;
+            *hotkey_spec.write().unwrap_or_else(|err| err.into_inner()) = parsed;
             tray_notifications.store(notifications, std::sync::atomic::Ordering::Relaxed);
             log::info!("конфигурация перезагружена");
         }
@@ -322,13 +333,13 @@ fn spawn_reload_listener(
     let handle = SendHandle(handle);
     std::thread::spawn(move || {
         log::debug!("поток ожидания события перезагрузки запущен");
+        // Событие подтверждения создаётся в этом же потоке: HANDLE не Send.
+        let ack = crate::single_instance::create_reload_ack_event();
         while crate::single_instance::wait_reload(handle.raw()) {
-            reload_config(
-                &config_path,
-                &shared,
-                &hotkey_spec,
-                &tray_notifications,
-            );
+            reload_config(&config_path, &shared, &hotkey_spec, &tray_notifications);
+            if let Some(ack) = ack {
+                crate::single_instance::signal_reload_ack(ack);
+            }
         }
         log::warn!("ожидание события перезагрузки завершилось с ошибкой, поток остановлен");
     });
@@ -344,6 +355,99 @@ pub fn select_profile(info: &ForegroundInfo, rules: &[ProfileRule]) -> Option<St
         }
     }
     None
+}
+
+/// Подробный разбор того, что сработает в активном окне: какой фильтр
+/// совпал, не исключено ли окно, какой профиль выбран правилами и какие
+/// назначения клавиш настроены. Используется вкладкой «Проверка» и тестами.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+pub fn describe_foreground_match(config: &Config, info: &ForegroundInfo) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(format!("Активное окно: {}", info.describe()));
+    if let Some(path) = info.path.as_deref() {
+        if !path.is_empty() {
+            lines.push(format!("Путь: {path}"));
+        }
+    }
+
+    if config.target_processes.is_empty() {
+        lines.push("Целевые процессы: список пуст — перехват глобальный".to_string());
+    } else if let Some((index, filter)) = config
+        .target_processes
+        .iter()
+        .enumerate()
+        .find(|(_, filter)| crate::matcher::filter_matches(filter, info))
+    {
+        lines.push(format!(
+            "Целевые процессы: совпал фильтр №{} ({})",
+            index + 1,
+            filter.describe()
+        ));
+    } else {
+        lines.push(
+            "Целевые процессы: ни один фильтр не совпал — перехват в этом окне не сработает"
+                .to_string(),
+        );
+    }
+
+    if let Some((index, filter)) = config
+        .excluded_processes
+        .iter()
+        .enumerate()
+        .find(|(_, filter)| crate::matcher::filter_matches(filter, info))
+    {
+        lines.push(format!(
+            "Исключённые процессы: совпал фильтр №{} ({}) — окно исключено",
+            index + 1,
+            filter.describe()
+        ));
+    } else if config.excluded_processes.is_empty() {
+        lines.push("Исключённые процессы: список пуст".to_string());
+    } else {
+        lines.push("Исключённые процессы: совпадений нет".to_string());
+    }
+
+    match select_profile(info, &config.settings.profile_rules) {
+        Some(name) => lines.push(format!("Правило профиля: профиль «{name}»")),
+        None if config.settings.profile_rules.is_empty() => {
+            lines.push("Правила профилей: не заданы".to_string());
+        }
+        None => lines
+            .push("Правила профилей: совпадений нет — используется текущий профиль".to_string()),
+    }
+
+    let keys: Vec<String> = KeyId::ALL
+        .iter()
+        .filter_map(|key| {
+            config
+                .remappings
+                .get(key)
+                .map(|remapping| format!("{key} — {}", remapping.describe()))
+        })
+        .collect();
+    if keys.is_empty() {
+        lines.push("Назначения F1–F12: нет".to_string());
+    } else {
+        lines.push(format!("Назначения F1–F12: {}", keys.join("; ")));
+    }
+
+    if !config.extra_remappings.is_empty() {
+        let extras: Vec<String> = config
+            .extra_remappings
+            .iter()
+            .map(|extra| {
+                let keys = if extra.keys.trim().is_empty() {
+                    "?"
+                } else {
+                    extra.keys.trim()
+                };
+                format!("{keys} — {}", extra.remapping.describe())
+            })
+            .collect();
+        lines.push(format!("Дополнительные сочетания: {}", extras.join("; ")));
+    }
+
+    lines.join("\n")
 }
 
 /// Профиль наследует правила привязки из базовой конфигурации,
@@ -385,7 +489,9 @@ fn load_base(config_path: &Path) -> Result<Config> {
         Ok(LoadOutcome::Corrupted { error, .. }) => {
             Err(anyhow::anyhow!("конфигурация повреждена: {error}"))
         }
-        Err(err) => Err(anyhow::anyhow!("не удалось прочитать конфигурацию: {err:#}")),
+        Err(err) => Err(anyhow::anyhow!(
+            "не удалось прочитать конфигурацию: {err:#}"
+        )),
     }
 }
 
@@ -397,7 +503,9 @@ fn load_profile_cached(
     cache: &mut HashMap<String, (SystemTime, Config)>,
 ) -> Result<Config> {
     let path = Config::profile_path_near(config_path, name);
-    let mtime = std::fs::metadata(&path).and_then(|meta| meta.modified()).ok();
+    let mtime = std::fs::metadata(&path)
+        .and_then(|meta| meta.modified())
+        .ok();
     if let (Some(mtime), Some((cached_mtime, cached))) = (mtime, cache.get(name)) {
         if *cached_mtime == mtime {
             return Ok(cached.clone());
@@ -421,7 +529,9 @@ fn load_profile_cached(
         }
         Err(err) => {
             cache.remove(name);
-            return Err(anyhow::anyhow!("не удалось прочитать профиль {name:?}: {err:#}"));
+            return Err(anyhow::anyhow!(
+                "не удалось прочитать профиль {name:?}: {err:#}"
+            ));
         }
     };
     if let Some(mtime) = mtime {
@@ -442,6 +552,7 @@ fn spawn_profile_watcher(
     hotkey_spec: Arc<RwLock<HotkeySpec>>,
     tray_notifications: Arc<std::sync::atomic::AtomicBool>,
     provider: Arc<dyn ForegroundProvider>,
+    manual_profile: Arc<Mutex<Option<Option<String>>>>,
 ) {
     const POLL_INTERVAL: Duration = Duration::from_millis(500);
     /// Переключений без смены активного окна до остановки как цикла.
@@ -457,6 +568,8 @@ fn spawn_profile_watcher(
         let mut cache: HashMap<String, (SystemTime, Config)> = HashMap::new();
         let mut last_info: Option<ForegroundInfo> = None;
         let mut same_window_switches: u32 = 0;
+        // Ручной выбор профиля из трея: действует до смены активного окна.
+        let mut manual_override: Option<Option<String>> = None;
 
         loop {
             std::thread::sleep(POLL_INTERVAL);
@@ -468,19 +581,37 @@ fn spawn_profile_watcher(
                     continue;
                 }
             };
-            if rules.is_empty() && current.is_none() {
-                continue;
-            }
-
+            let manual_request = match manual_profile.lock() {
+                Ok(mut guard) => guard.take(),
+                Err(err) => err.into_inner().take(),
+            };
             let info = match provider.foreground() {
                 Ok(info) => info,
                 // Активное окно недоступно (экран блокировки и т. п.):
-                // пропускаем опрос, текущая конфигурация остаётся.
-                Err(_) => continue,
+                // без ручного запроса пропускаем опрос, конфигурация остаётся.
+                Err(_) => {
+                    if manual_request.is_none() {
+                        continue;
+                    }
+                    ForegroundInfo::default()
+                }
             };
             let info_changed = last_info.as_ref() != Some(&info);
-            let selected = select_profile(&info, &rules);
+            if info_changed {
+                manual_override = None;
+            }
+            if let Some(requested) = manual_request {
+                manual_override = Some(requested);
+            }
+            let selected = if let Some(manual) = manual_override.clone() {
+                manual
+            } else {
+                select_profile(&info, &rules)
+            };
             last_info = Some(info.clone());
+            if rules.is_empty() && current.is_none() && manual_override.is_none() {
+                continue;
+            }
 
             if selected == current {
                 last_failed = None;
@@ -512,8 +643,12 @@ fn spawn_profile_watcher(
                     };
                     apply_config(config, &shared, &hotkey_spec, &tray_notifications);
                     match &selected {
-                        None => log::info!("переключено на базовую конфигурацию (окно: {describe})"),
-                        Some(name) => log::info!("переключено на профиль {name:?} (окно: {describe})"),
+                        None => {
+                            log::info!("переключено на базовую конфигурацию (окно: {describe})")
+                        }
+                        Some(name) => {
+                            log::info!("переключено на профиль {name:?} (окно: {describe})")
+                        }
                     }
                     current = selected;
                     last_failed = None;
@@ -545,7 +680,8 @@ fn is_vk_down(vk: u32) -> bool {
     const KEY_DOWN_BIT: u16 = 0x8000;
     unsafe {
         (windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk as i32) as u16)
-            & KEY_DOWN_BIT != 0
+            & KEY_DOWN_BIT
+            != 0
     }
 }
 
@@ -822,7 +958,9 @@ fn execute_remapping(
     if !ensure_injector(injector, config) {
         return Ok(());
     }
-    let injector = injector.as_mut().expect("инжектор создан в ensure_injector");
+    let injector = injector
+        .as_mut()
+        .expect("инжектор создан в ensure_injector");
 
     // %SELECTION%: до вставки копируем выделение и читаем его из буфера.
     let selection = if template_needs_selection(remapping) {
@@ -845,7 +983,10 @@ fn execute_remapping(
     }
 
     injector.execute(&actions)?;
-    log::info!("{label}: выполнено — {}", shorten(&describe_actions(&actions), 60));
+    log::info!(
+        "{label}: выполнено — {}",
+        shorten(&describe_actions(&actions), 60)
+    );
     Ok(())
 }
 
@@ -907,14 +1048,15 @@ fn render_actions_with(
         Remapping::Text { value } => Ok(vec![Action::Text(crate::placeholders::expand_with(
             value, settings, selection,
         ))]),
-        Remapping::SpecialChar { value, .. } => {
-            Ok(vec![Action::Text(crate::placeholders::expand_with(
-                value, settings, selection,
-            ))])
-        }
+        Remapping::SpecialChar { value, .. } => Ok(vec![Action::Text(
+            crate::placeholders::expand_with(value, settings, selection),
+        )]),
         Remapping::DateTime { format } => Ok(vec![Action::Text(datetime::format_now(format)?)]),
         Remapping::Hotkey { modifiers, key } => Ok(vec![Action::Hotkey(
-            modifiers.iter().map(|modifier| modifier.to_enigo()).collect(),
+            modifiers
+                .iter()
+                .map(|modifier| modifier.to_enigo())
+                .collect(),
             key.to_enigo(),
         )]),
         Remapping::Sequence { steps } => steps
@@ -940,7 +1082,10 @@ fn render_step(
         Step::DateTime { format } => Ok(Action::Text(datetime::format_now(format)?)),
         Step::Key { key } => Ok(Action::Key(key.to_enigo())),
         Step::Hotkey { modifiers, key } => Ok(Action::Hotkey(
-            modifiers.iter().map(|modifier| modifier.to_enigo()).collect(),
+            modifiers
+                .iter()
+                .map(|modifier| modifier.to_enigo())
+                .collect(),
             key.to_enigo(),
         )),
         Step::Delay { ms } => Ok(Action::Delay(Duration::from_millis(*ms))),
@@ -1039,7 +1184,9 @@ fn handle_hotstring(
         if !ensure_injector(injector, config) {
             return Ok(());
         }
-        let injector = injector.as_mut().expect("инжектор создан в ensure_injector");
+        let injector = injector
+            .as_mut()
+            .expect("инжектор создан в ensure_injector");
 
         let mut actions: Vec<Action> = Vec::with_capacity(backspaces + 2);
         for _ in 0..backspaces {
@@ -1101,9 +1248,9 @@ fn load_config_or_report(config_path: &Path) -> Result<Config> {
             log::info!("создан новый файл конфигурации: {}", config_path.display());
             Ok(config)
         }
-        LoadOutcome::Invalid { error } => {
-            Err(anyhow::anyhow!("файл конфигурации не прошёл проверку: {error}"))
-        }
+        LoadOutcome::Invalid { error } => Err(anyhow::anyhow!(
+            "файл конфигурации не прошёл проверку: {error}"
+        )),
         LoadOutcome::Corrupted { error, backup } => {
             let mut message = format!("файл конфигурации повреждён: {error}");
             match backup {
@@ -1166,7 +1313,10 @@ fn print_summary(config_path: &Path, config: &Config) {
 /// остальное — одной строкой.
 fn print_remapping_line(label: &str, remapping: &Remapping) {
     if let Remapping::Sequence { steps } = remapping {
-        console::print_line(&format!("  {label} — последовательность (шагов: {}):", steps.len()));
+        console::print_line(&format!(
+            "  {label} — последовательность (шагов: {}):",
+            steps.len()
+        ));
         for (i, step) in steps.iter().enumerate() {
             console::print_line(&format!("    {}. {}", i + 1, step.describe()));
         }
@@ -1319,10 +1469,16 @@ mod tests {
         let actions = render_actions(
             &Remapping::Sequence {
                 steps: vec![
-                    Step::Text { value: "Иван".to_string() },
+                    Step::Text {
+                        value: "Иван".to_string(),
+                    },
                     Step::Key { key: StepKey::Tab },
-                    Step::Text { value: "иванов@example.com".to_string() },
-                    Step::Key { key: StepKey::Enter },
+                    Step::Text {
+                        value: "иванов@example.com".to_string(),
+                    },
+                    Step::Key {
+                        key: StepKey::Enter,
+                    },
                     Step::Delay { ms: 50 },
                 ],
             },
@@ -1334,14 +1490,18 @@ mod tests {
         assert_eq!(text_of(&actions), "Иван+иванов@example.com");
         assert!(matches!(actions[1], Action::Key(k) if k == enigo::Key::Tab));
         assert!(matches!(actions[3], Action::Key(k) if k == enigo::Key::Return));
-        assert!(matches!(actions[4], Action::Delay(d) if d == std::time::Duration::from_millis(50)));
+        assert!(
+            matches!(actions[4], Action::Delay(d) if d == std::time::Duration::from_millis(50))
+        );
     }
 
     #[test]
     fn sequence_text_gets_placeholders() {
         let actions = render_actions(
             &Remapping::Sequence {
-                steps: vec![Step::Text { value: "Отчёт за %DATE%".to_string() }],
+                steps: vec![Step::Text {
+                    value: "Отчёт за %DATE%".to_string(),
+                }],
             },
             &settings(),
         )
@@ -1406,6 +1566,55 @@ mod tests {
     }
 
     #[test]
+    fn describe_foreground_match_reports_filters_and_profile() {
+        let mut config = Config::default();
+        config
+            .target_processes
+            .push(TargetProcess::new("notepad.exe"));
+        config
+            .excluded_processes
+            .push(TargetProcess::new("calc.exe"));
+        config.settings.profile_rules.push(ProfileRule {
+            process: TargetProcess::new("notepad.exe"),
+            profile: "notes".to_string(),
+        });
+        config.remappings.insert(
+            KeyId::F5,
+            Remapping::Text {
+                value: "привет".to_string(),
+            },
+        );
+        let notepad = ForegroundInfo {
+            pid: 100,
+            name: Some("notepad.exe".to_string()),
+            path: Some(r"C:\Tools\notepad.exe".to_string()),
+            title: Some("Блокнот".to_string()),
+        };
+        let report = describe_foreground_match(&config, &notepad);
+        assert!(report.contains("notepad.exe"), "{report}");
+        assert!(report.contains("совпал фильтр №1"), "{report}");
+        assert!(
+            report.contains("Исключённые процессы: совпадений нет"),
+            "{report}"
+        );
+        assert!(report.contains("профиль «notes»"), "{report}");
+        assert!(report.contains("F5 — текст: привет"), "{report}");
+
+        let calc = ForegroundInfo {
+            pid: 200,
+            name: Some("calc.exe".to_string()),
+            ..ForegroundInfo::default()
+        };
+        let report = describe_foreground_match(&config, &calc);
+        assert!(report.contains("ни один фильтр не совпал"), "{report}");
+        assert!(report.contains("окно исключено"), "{report}");
+        assert!(
+            report.contains("совпадений нет — используется текущий профиль"),
+            "{report}"
+        );
+    }
+
+    #[test]
     fn profile_inherits_base_rules() {
         let base_rules = vec![ProfileRule {
             process: TargetProcess::new("notepad.exe"),
@@ -1424,7 +1633,10 @@ mod tests {
             profile: "other".to_string(),
         }];
         let kept = inherit_base_rules(false, base_config.clone(), &base_rules);
-        assert_eq!(kept.settings.profile_rules, base_config.settings.profile_rules);
+        assert_eq!(
+            kept.settings.profile_rules,
+            base_config.settings.profile_rules
+        );
     }
 
     #[test]
@@ -1442,7 +1654,10 @@ mod tests {
             path: None,
             title: None,
         };
-        assert_eq!(select_profile(&notepad, &base_rules).as_deref(), Some("game"));
+        assert_eq!(
+            select_profile(&notepad, &base_rules).as_deref(),
+            Some("game")
+        );
 
         let profile_config = inherit_base_rules(true, Config::default(), &base_rules);
         assert_eq!(
@@ -1541,9 +1756,7 @@ mod tests {
         );
 
         // Дополнительно зажат Shift — модификаторы должны совпадать точно.
-        let ctrl_alt_shift_down = |vk: u32| {
-            ctrl_alt_down(vk) || matches!(vk, 0x10 | 0xA0 | 0xA1)
-        };
+        let ctrl_alt_shift_down = |vk: u32| ctrl_alt_down(vk) || matches!(vk, 0x10 | 0xA0 | 0xA1);
         assert_eq!(
             match_extra(&extras, HotkeyKey::K.vk(), &ctrl_alt_shift_down),
             None
@@ -1582,7 +1795,10 @@ mod tests {
         );
 
         // Нажата не клавиша сочетания.
-        assert_eq!(match_extra(&extras, HotkeyKey::J.vk(), &ctrl_alt_down), None);
+        assert_eq!(
+            match_extra(&extras, HotkeyKey::J.vk(), &ctrl_alt_down),
+            None
+        );
     }
 
     #[test]

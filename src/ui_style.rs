@@ -226,14 +226,23 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
         style.spacing.button_padding = egui::vec2(8.0, 4.0);
         style.spacing.interact_size.y = 24.0;
         style.text_styles = [
-            (TextStyle::Small, FontId::new(12.5, FontFamily::Proportional)),
+            (
+                TextStyle::Small,
+                FontId::new(12.5, FontFamily::Proportional),
+            ),
             (TextStyle::Body, FontId::new(14.5, FontFamily::Proportional)),
-            (TextStyle::Button, FontId::new(14.5, FontFamily::Proportional)),
+            (
+                TextStyle::Button,
+                FontId::new(14.5, FontFamily::Proportional),
+            ),
             (
                 TextStyle::Heading,
                 FontId::new(20.0, FontFamily::Name(SEMIBOLD_FAMILY.into())),
             ),
-            (TextStyle::Monospace, FontId::new(13.5, FontFamily::Monospace)),
+            (
+                TextStyle::Monospace,
+                FontId::new(13.5, FontFamily::Monospace),
+            ),
         ]
         .into();
     });
@@ -252,7 +261,10 @@ fn apply_dark_titlebar(dark: bool) {
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::WindowsAndMessaging::EnumThreadWindows;
 
-    unsafe extern "system" fn enum_proc(hwnd: windows::Win32::Foundation::HWND, lparam: LPARAM) -> BOOL {
+    unsafe extern "system" fn enum_proc(
+        hwnd: windows::Win32::Foundation::HWND,
+        lparam: LPARAM,
+    ) -> BOOL {
         let dark_cell = &*(lparam.0 as *const Cell<bool>);
         set_dark_titlebar(hwnd, dark_cell.get());
         BOOL::from(true)
@@ -273,7 +285,7 @@ fn apply_dark_titlebar(dark: bool) {
 #[cfg(windows)]
 unsafe fn set_dark_titlebar(hwnd: windows::Win32::Foundation::HWND, dark: bool) {
     use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE,
     };
 
     let value = windows::Win32::Foundation::BOOL::from(dark);
@@ -494,11 +506,7 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 pub fn section_header(ui: &mut Ui, title: &str, right: impl FnOnce(&mut Ui)) {
     let color = tokens(ui.visuals().dark_mode).text;
     ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new(title)
-                .font(semibold(16.0))
-                .color(color),
-        );
+        ui.label(egui::RichText::new(title).font(semibold(16.0)).color(color));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
     });
 }
@@ -555,8 +563,7 @@ pub fn keycap(
     let dark = ui.visuals().dark_mode;
     let tokens = tokens(dark);
     let width = ui.available_width().clamp(160.0, 300.0);
-    let (rect, response) =
-        ui.allocate_at_least(egui::vec2(width, 36.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_at_least(egui::vec2(width, 36.0), egui::Sense::click());
 
     let fill = if selected {
         if dark {
@@ -576,6 +583,8 @@ pub fn keycap(
     };
     let stroke = if selected {
         egui::Stroke::new(1.0_f32, ACCENT)
+    } else if response.has_focus() {
+        egui::Stroke::new(1.5_f32, tokens.accent)
     } else {
         egui::Stroke::NONE
     };
@@ -588,8 +597,7 @@ pub fn keycap(
         DISABLED_STRIP
     };
     if strip != Color32::TRANSPARENT {
-        let strip_rect =
-            egui::Rect::from_min_size(rect.min, egui::vec2(4.0, rect.height()));
+        let strip_rect = egui::Rect::from_min_size(rect.min, egui::vec2(4.0, rect.height()));
         ui.painter().rect_filled(strip_rect, 2.0, strip);
     }
 
@@ -624,7 +632,11 @@ pub fn keycap(
         egui::Align2::CENTER_CENTER,
         format!("{key}"),
         egui::FontId::monospace(14.0),
-        if enabled { tokens.text } else { tokens.text_muted },
+        if enabled {
+            tokens.text
+        } else {
+            tokens.text_muted
+        },
     );
 
     // Бейдж действия справа от плашки; при выключенной клавише — короче,
@@ -633,7 +645,11 @@ pub fn keycap(
     let badge_limit = if enabled { 18 } else { 10 };
     let badge = match remapping {
         Some(remapping) => {
-            let mut text = format!("{} {}", action_type_icon(Some(remapping)), remapping_badge(remapping));
+            let mut text = format!(
+                "{} {}",
+                action_type_icon(Some(remapping)),
+                remapping_badge(remapping)
+            );
             if text.chars().count() > badge_limit {
                 text = format!(
                     "{}…",
@@ -682,6 +698,14 @@ pub fn keycap(
         Some(remapping) => remapping.describe(),
         None => format!("{key}: клавиша работает как обычно"),
     };
+    let accessible = if enabled {
+        format!("{key}: {tooltip}")
+    } else {
+        format!("{key}: выключена. {tooltip}")
+    };
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, selected, accessible.clone())
+    });
     if enabled {
         response.on_hover_text(tooltip)
     } else {
@@ -704,8 +728,7 @@ pub fn extra_keycap(
 ) -> (Response, Response) {
     let tokens = tokens(ui.visuals().dark_mode);
     let width = ui.available_width().clamp(160.0, 240.0);
-    let (rect, response) =
-        ui.allocate_at_least(egui::vec2(width, 36.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_at_least(egui::vec2(width, 36.0), egui::Sense::click());
 
     let fill = if selected {
         tokens.selection_bg
@@ -721,8 +744,7 @@ pub fn extra_keycap(
     };
     ui.painter().rect(rect, 8.0, fill, stroke);
 
-    let strip_rect =
-        egui::Rect::from_min_size(rect.min, egui::vec2(4.0, rect.height()));
+    let strip_rect = egui::Rect::from_min_size(rect.min, egui::vec2(4.0, rect.height()));
     ui.painter()
         .rect_filled(strip_rect, 2.0, action_strip_color(Some(remapping)));
 
@@ -732,9 +754,8 @@ pub fn extra_keycap(
         combo_text = format!("{}…", combo_text.chars().take(11).collect::<String>());
     }
     let combo_font = egui::FontId::monospace(11.0);
-    let galley = ui.fonts(|fonts| {
-        fonts.layout_no_wrap(combo_text.clone(), combo_font.clone(), tokens.text)
-    });
+    let galley =
+        ui.fonts(|fonts| fonts.layout_no_wrap(combo_text.clone(), combo_font.clone(), tokens.text));
     let plaque_width = galley.size().x + 10.0;
     let plaque = egui::Rect::from_center_size(
         egui::pos2(rect.left() + 8.0 + plaque_width / 2.0, rect.center().y),
@@ -800,6 +821,33 @@ pub fn extra_keycap(
         },
     );
 
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Button,
+            selected,
+            format!("{combo} · {full_badge}"),
+        )
+    });
+    delete_response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            format!("Удалить сочетание {combo}"),
+        )
+    });
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            egui::Rounding::same(8.0),
+            egui::Stroke::new(1.5_f32, tokens.accent),
+        );
+    }
+    if delete_response.has_focus() {
+        ui.painter().rect_stroke(
+            delete_rect,
+            egui::Rounding::same(6.0),
+            egui::Stroke::new(1.5_f32, tokens.accent),
+        );
+    }
     (
         response.on_hover_text(format!("{combo} · {full_badge}")),
         delete_response.on_hover_text("Удалить сочетание"),
@@ -837,9 +885,8 @@ pub fn danger_button(ui: &mut Ui, text: &str) -> Response {
 pub fn kbd_pill(ui: &mut Ui, text: &str) -> Response {
     let tokens = tokens(ui.visuals().dark_mode);
     let font = egui::FontId::monospace(12.0);
-    let galley = ui.fonts(|fonts| {
-        fonts.layout_no_wrap(text.to_string(), font.clone(), tokens.text)
-    });
+    let galley =
+        ui.fonts(|fonts| fonts.layout_no_wrap(text.to_string(), font.clone(), tokens.text));
     let (rect, response) = ui.allocate_at_least(
         egui::vec2(galley.size().x + 12.0, 22.0),
         egui::Sense::hover(),
@@ -850,7 +897,13 @@ pub fn kbd_pill(ui: &mut Ui, text: &str) -> Response {
         tokens.surface_alt,
         egui::Stroke::new(1.0_f32, tokens.control_border),
     );
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, font, tokens.text);
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        font,
+        tokens.text,
+    );
     response
 }
 
@@ -879,11 +932,7 @@ pub fn empty_state(ui: &mut Ui, title: &str, hint_text: &str) {
         .show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new("●")
-                        .size(10.0)
-                        .color(tokens.accent),
-                );
+                ui.label(egui::RichText::new("●").size(10.0).color(tokens.accent));
                 ui.add_space(2.0);
                 ui.label(
                     egui::RichText::new(title)
@@ -938,7 +987,12 @@ mod tests {
         assert_eq!(remapping_badge(&long_text), "очень длинна…");
 
         let sequence = Remapping::Sequence {
-            steps: vec![Step::Key { key: StepKey::Tab }, Step::Key { key: StepKey::Enter }],
+            steps: vec![
+                Step::Key { key: StepKey::Tab },
+                Step::Key {
+                    key: StepKey::Enter,
+                },
+            ],
         };
         assert_eq!(remapping_badge(&sequence), "2 шага");
 
@@ -954,8 +1008,14 @@ mod tests {
             args: None,
             working_dir: None,
         };
-        assert!(remapping_badge(&long_launch).starts_with("Запуск: "), "бейдж запуска");
-        assert!(remapping_badge(&long_launch).ends_with('…'), "обрезка длинного пути");
+        assert!(
+            remapping_badge(&long_launch).starts_with("Запуск: "),
+            "бейдж запуска"
+        );
+        assert!(
+            remapping_badge(&long_launch).ends_with('…'),
+            "обрезка длинного пути"
+        );
     }
 
     #[test]
@@ -994,17 +1054,31 @@ mod tests {
     fn action_strip_color_follows_remapping_type() {
         use crate::config::{HotkeyKey, Modifier};
 
-        let text = Remapping::Text { value: "x".to_string() };
+        let text = Remapping::Text {
+            value: "x".to_string(),
+        };
         assert_eq!(action_strip_color(Some(&text)), ACCENT);
-        let special = Remapping::SpecialChar { value: "₽".to_string(), label: None };
+        let special = Remapping::SpecialChar {
+            value: "₽".to_string(),
+            label: None,
+        };
         assert_eq!(action_strip_color(Some(&special)), SYMBOL_STRIP);
-        let datetime = Remapping::DateTime { format: "%Y".to_string() };
+        let datetime = Remapping::DateTime {
+            format: "%Y".to_string(),
+        };
         assert_eq!(action_strip_color(Some(&datetime)), DATETIME_STRIP);
         let sequence = Remapping::Sequence { steps: vec![] };
         assert_eq!(action_strip_color(Some(&sequence)), SEQUENCE_STRIP);
-        let hotkey = Remapping::Hotkey { modifiers: vec![Modifier::Ctrl], key: HotkeyKey::F9 };
+        let hotkey = Remapping::Hotkey {
+            modifiers: vec![Modifier::Ctrl],
+            key: HotkeyKey::F9,
+        };
         assert_eq!(action_strip_color(Some(&hotkey)), HOTKEY_STRIP);
-        let launch = Remapping::Launch { path: "a.exe".to_string(), args: None, working_dir: None };
+        let launch = Remapping::Launch {
+            path: "a.exe".to_string(),
+            args: None,
+            working_dir: None,
+        };
         assert_eq!(action_strip_color(Some(&launch)), LAUNCH_STRIP);
         assert_eq!(action_strip_color(None), Color32::TRANSPARENT);
     }
@@ -1013,12 +1087,26 @@ mod tests {
     fn action_type_icons_are_non_empty_and_distinct() {
         use crate::config::{HotkeyKey, Modifier};
 
-        let text = Remapping::Text { value: "x".to_string() };
-        let special = Remapping::SpecialChar { value: "₽".to_string(), label: None };
-        let datetime = Remapping::DateTime { format: "%Y".to_string() };
+        let text = Remapping::Text {
+            value: "x".to_string(),
+        };
+        let special = Remapping::SpecialChar {
+            value: "₽".to_string(),
+            label: None,
+        };
+        let datetime = Remapping::DateTime {
+            format: "%Y".to_string(),
+        };
         let sequence = Remapping::Sequence { steps: vec![] };
-        let hotkey = Remapping::Hotkey { modifiers: vec![Modifier::Ctrl], key: HotkeyKey::F9 };
-        let launch = Remapping::Launch { path: "a.exe".to_string(), args: None, working_dir: None };
+        let hotkey = Remapping::Hotkey {
+            modifiers: vec![Modifier::Ctrl],
+            key: HotkeyKey::F9,
+        };
+        let launch = Remapping::Launch {
+            path: "a.exe".to_string(),
+            args: None,
+            working_dir: None,
+        };
 
         let icons = [
             action_type_icon(Some(&text)),
@@ -1030,7 +1118,10 @@ mod tests {
             action_type_icon(None),
         ];
         for icon in icons {
-            assert!(!icon.is_empty(), "иконка типа действия не должна быть пустой");
+            assert!(
+                !icon.is_empty(),
+                "иконка типа действия не должна быть пустой"
+            );
         }
         // Иконки шести типов действий различаются между собой.
         for (index, icon) in icons[..6].iter().enumerate() {
@@ -1046,12 +1137,15 @@ mod tests {
         // не менее 3:1 на surface и surface_alt в обеих темах.
         for &dark in &[false, true] {
             let t = tokens(dark);
-            let theme = if dark { "тёмная" } else { "светлая" };
+            let theme = if dark {
+                "тёмная"
+            } else {
+                "светлая"
+            };
             for (name, color) in [("hotkey", HOTKEY_STRIP), ("launch", LAUNCH_STRIP)] {
-                for (surface_name, surface) in [
-                    ("surface", t.surface),
-                    ("surface_alt", t.surface_alt),
-                ] {
+                for (surface_name, surface) in
+                    [("surface", t.surface), ("surface_alt", t.surface_alt)]
+                {
                     let c = contrast(color, surface);
                     assert!(
                         c >= 3.0,
@@ -1067,7 +1161,11 @@ mod tests {
         // Текст опасных кнопок на красной заливке — не менее 4.5:1.
         for &dark in &[false, true] {
             let t = tokens(dark);
-            let theme = if dark { "тёмная" } else { "светлая" };
+            let theme = if dark {
+                "тёмная"
+            } else {
+                "светлая"
+            };
             let c = contrast(t.on_error, t.error);
             assert!(
                 c >= 4.5,
@@ -1111,7 +1209,11 @@ mod tests {
     fn text_tokens_meet_contrast_on_both_themes() {
         for &dark in &[false, true] {
             let t = tokens(dark);
-            let theme = if dark { "тёмная" } else { "светлая" };
+            let theme = if dark {
+                "тёмная"
+            } else {
+                "светлая"
+            };
 
             // Текстовые токены на поверхности карточки/окна — не менее 4.5:1.
             let text_tokens = [
@@ -1231,11 +1333,9 @@ mod tests {
 
         // Несуществующий каталог не паникует и даёт то же семейство.
         let fonts2 = build_fonts(Some(std::path::Path::new("несуществующий-каталог")));
-        assert!(
-            fonts2
-                .families
-                .contains_key(&FontFamily::Name(SEMIBOLD_FAMILY.into()))
-        );
+        assert!(fonts2
+            .families
+            .contains_key(&FontFamily::Name(SEMIBOLD_FAMILY.into())));
     }
 
     #[test]
@@ -1287,7 +1387,10 @@ mod tests {
             .families
             .get(&FontFamily::Name(SEMIBOLD_FAMILY.into()))
             .unwrap();
-        assert!(!semibold.is_empty(), "цепочка semibold не должна быть пустой");
+        assert!(
+            !semibold.is_empty(),
+            "цепочка semibold не должна быть пустой"
+        );
         assert_eq!(semibold[0], "segoe_ui");
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1297,7 +1400,8 @@ mod tests {
     fn fonts_use_segoeuib_fallback_when_seguisb_missing() {
         use egui::FontFamily;
 
-        let dir = std::env::temp_dir().join(format!("kr-fonts-bold-fallback-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("kr-fonts-bold-fallback-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("segoeui.ttf"), b"dummy-font").unwrap();
         std::fs::write(dir.join("segoeuib.ttf"), b"dummy-font").unwrap();

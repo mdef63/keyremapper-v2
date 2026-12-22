@@ -3,9 +3,9 @@
 
 use eframe::egui;
 
+use super::PendingDelete;
 use crate::config::TargetProcess;
 use crate::ui_style::{empty_state, error_label, hint, muted, subcard};
-use super::PendingDelete;
 
 impl super::GuiApp {
     pub(super) fn draw_target_processes(&mut self, ui: &mut egui::Ui) {
@@ -20,11 +20,8 @@ impl super::GuiApp {
         }
 
         let mut remove_target: Option<usize> = None;
-        let target_edits = draw_process_list(
-            ui,
-            &self.state.config.target_processes,
-            &mut remove_target,
-        );
+        let target_edits =
+            draw_process_list(ui, &self.state.config.target_processes, &mut remove_target);
         for edit in &target_edits {
             self.state
                 .push_history_coalesced(&format!("target:{}", edit.index));
@@ -35,7 +32,10 @@ impl super::GuiApp {
         ui.horizontal_wrapped(|ui| {
             if ui.button("Добавить процесс").clicked() {
                 self.state.push_history();
-                self.state.config.target_processes.push(TargetProcess::new(""));
+                self.state
+                    .config
+                    .target_processes
+                    .push(TargetProcess::new(""));
             }
             if ui.button("Выбрать из запущенных…").clicked() {
                 self.process_picker_kind = ProcessListKind::Target;
@@ -86,7 +86,10 @@ impl super::GuiApp {
         ui.horizontal_wrapped(|ui| {
             if ui.button("Добавить процесс").clicked() {
                 self.state.push_history();
-                self.state.config.excluded_processes.push(TargetProcess::new(""));
+                self.state
+                    .config
+                    .excluded_processes
+                    .push(TargetProcess::new(""));
             }
             if ui.button("Выбрать из запущенных…").clicked() {
                 self.process_picker_kind = ProcessListKind::Excluded;
@@ -125,14 +128,35 @@ impl super::GuiApp {
                     Some(Ok(entries)) => {
                         let query = search.trim().to_lowercase();
                         // Дубли проверяются в том списке, куда добавим.
-                        let existing = match self.process_picker_kind {
-                            ProcessListKind::Target => &self.state.config.target_processes,
-                            ProcessListKind::Excluded => &self.state.config.excluded_processes,
+                        let added: Vec<String> = match self.process_picker_kind {
+                            ProcessListKind::Target => self
+                                .state
+                                .config
+                                .target_processes
+                                .iter()
+                                .filter_map(|filter| {
+                                    filter.name.as_deref().map(|n| n.to_lowercase())
+                                })
+                                .collect(),
+                            ProcessListKind::Excluded => self
+                                .state
+                                .config
+                                .excluded_processes
+                                .iter()
+                                .filter_map(|filter| {
+                                    filter.name.as_deref().map(|n| n.to_lowercase())
+                                })
+                                .collect(),
+                            ProcessListKind::ProfileRule(index) => self
+                                .state
+                                .config
+                                .settings
+                                .profile_rules
+                                .get(index)
+                                .and_then(|rule| rule.process.name.as_deref())
+                                .map(|name| vec![name.to_lowercase()])
+                                .unwrap_or_default(),
                         };
-                        let added: Vec<String> = existing
-                            .iter()
-                            .filter_map(|filter| filter.name.as_deref().map(|n| n.to_lowercase()))
-                            .collect();
                         muted(ui, format!("Процессов в списке: {}", entries.len()));
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, false])
@@ -171,10 +195,7 @@ impl super::GuiApp {
                             });
                     }
                     Some(Err(err)) => {
-                        error_label(
-                            ui,
-                            format!("Не удалось получить список процессов: {err}"),
-                        );
+                        error_label(ui, format!("Не удалось получить список процессов: {err}"));
                     }
                     None => {
                         muted(ui, "Список не загружен");
@@ -202,18 +223,40 @@ impl super::GuiApp {
 
         self.processes_search = search;
         if let Some((name, path)) = picked {
-            self.state.push_history();
-            let list = match self.process_picker_kind {
-                ProcessListKind::Target => &mut self.state.config.target_processes,
-                ProcessListKind::Excluded => &mut self.state.config.excluded_processes,
-            };
-            list.push(TargetProcess {
-                name: Some(name.clone()),
-                path,
-                title_regex: None,
-            });
-            self.state
-                .set_status((true, format!("Добавлен процесс {name}")));
+            match self.process_picker_kind {
+                ProcessListKind::Target => {
+                    self.state.push_history();
+                    self.state.config.target_processes.push(TargetProcess {
+                        name: Some(name.clone()),
+                        path,
+                        title_regex: None,
+                    });
+                    self.state
+                        .set_status((true, format!("Добавлен процесс {name}")));
+                }
+                ProcessListKind::Excluded => {
+                    self.state.push_history();
+                    self.state.config.excluded_processes.push(TargetProcess {
+                        name: Some(name.clone()),
+                        path,
+                        title_regex: None,
+                    });
+                    self.state
+                        .set_status((true, format!("Добавлен процесс {name}")));
+                }
+                ProcessListKind::ProfileRule(index) => {
+                    self.state.push_history();
+                    if let Some(rule) = self.state.config.settings.profile_rules.get_mut(index) {
+                        rule.process = TargetProcess {
+                            name: Some(name.clone()),
+                            path,
+                            title_regex: None,
+                        };
+                    }
+                    self.state
+                        .set_status((true, format!("Процесс правила: {name}")));
+                }
+            }
         }
         if close {
             self.processes_picker_open = false;
@@ -239,6 +282,8 @@ pub(super) fn shorten_path(path: &str) -> String {
 pub(super) enum ProcessListKind {
     Target,
     Excluded,
+    /// Правило профиля с указанным индексом в `settings.profile_rules`.
+    ProfileRule(usize),
 }
 
 /// Сырые правки строки фильтра (без trim — пробелы в путях важны;
@@ -289,10 +334,7 @@ fn draw_process_list(
                     ui.horizontal(|ui| {
                         ui.label("Имя (например, notepad.exe):");
                         if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut name)
-                                    .desired_width(180.0),
-                            )
+                            .add(egui::TextEdit::singleline(&mut name).desired_width(180.0))
                             .changed()
                         {
                             edits.push(ProcessEdit {
@@ -304,10 +346,7 @@ fn draw_process_list(
                         }
                         ui.label("Путь (необязательно):");
                         if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut path)
-                                    .desired_width(180.0),
-                            )
+                            .add(egui::TextEdit::singleline(&mut path).desired_width(180.0))
                             .changed()
                         {
                             edits.push(ProcessEdit {
@@ -323,10 +362,7 @@ fn draw_process_list(
                     // иначе они уезжают за край карточки.
                     ui.label("Имя (например, notepad.exe):");
                     if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut name)
-                                .desired_width(f32::INFINITY),
-                        )
+                        .add(egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY))
                         .changed()
                     {
                         edits.push(ProcessEdit {
@@ -338,10 +374,7 @@ fn draw_process_list(
                     }
                     ui.label("Путь (необязательно):");
                     if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut path)
-                                .desired_width(f32::INFINITY),
-                        )
+                        .add(egui::TextEdit::singleline(&mut path).desired_width(f32::INFINITY))
                         .changed()
                     {
                         edits.push(ProcessEdit {
@@ -355,10 +388,7 @@ fn draw_process_list(
 
                 ui.label("Заголовок окна (Regex, необязательно):");
                 if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut title_regex)
-                            .desired_width(f32::INFINITY),
-                    )
+                    .add(egui::TextEdit::singleline(&mut title_regex).desired_width(f32::INFINITY))
                     .changed()
                 {
                     edits.push(ProcessEdit {
@@ -381,8 +411,16 @@ pub(super) fn apply_process_edits(processes: &mut [TargetProcess], edits: &[Proc
         let Some(filter) = processes.get_mut(edit.index) else {
             continue;
         };
-        filter.name = if edit.name.is_empty() { None } else { Some(edit.name.clone()) };
-        filter.path = if edit.path.is_empty() { None } else { Some(edit.path.clone()) };
+        filter.name = if edit.name.is_empty() {
+            None
+        } else {
+            Some(edit.name.clone())
+        };
+        filter.path = if edit.path.is_empty() {
+            None
+        } else {
+            Some(edit.path.clone())
+        };
         filter.title_regex = if edit.title_regex.is_empty() {
             None
         } else {

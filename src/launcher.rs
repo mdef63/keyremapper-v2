@@ -1,6 +1,6 @@
 //! Запуск внешних программ, файлов, папок и URL.
 
-use anyhow::{Result, bail};
+use anyhow::{bail, Result};
 
 /// Открывает программу, файл, папку или URL.
 /// Пустой путь и NUL в строках — ошибка до обращения к ОС.
@@ -22,9 +22,9 @@ pub fn launch(path: &str, args: Option<&str>, working_dir: Option<&str>) -> Resu
 
     #[cfg(windows)]
     {
+        use windows::core::HSTRING;
         use windows::Win32::UI::Shell::ShellExecuteW;
         use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-        use windows::core::HSTRING;
 
         let operation = windows::core::w!("open");
         let file = HSTRING::from(path);

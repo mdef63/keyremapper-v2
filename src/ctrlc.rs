@@ -7,8 +7,8 @@
 
 #[cfg(windows)]
 mod imp {
-    use windows::Win32::System::Console::SetConsoleCtrlHandler;
     use windows::Win32::Foundation::BOOL;
+    use windows::Win32::System::Console::SetConsoleCtrlHandler;
 
     /// Обработчик, который всегда возвращает TRUE (обработка завершена, но не выход).
     unsafe extern "system" fn ignore_ctrl_c(ctrl_type: u32) -> BOOL {

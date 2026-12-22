@@ -282,7 +282,9 @@ pub fn vk_to_char(vk: u32, scan: u32) -> Option<char> {
         if count <= 0 {
             return None;
         }
-        String::from_utf16_lossy(&buffer[..count as usize]).chars().next()
+        String::from_utf16_lossy(&buffer[..count as usize])
+            .chars()
+            .next()
     }
 }
 
@@ -310,8 +312,14 @@ mod tests {
         }
     }
 
-    fn type_str(engine: &mut HotstringEngine, text: &str, hotstrings: &[Hotstring]) -> Vec<HotstringDecision> {
-        text.chars().map(|ch| engine.on_char(ch, hotstrings)).collect()
+    fn type_str(
+        engine: &mut HotstringEngine,
+        text: &str,
+        hotstrings: &[Hotstring],
+    ) -> Vec<HotstringDecision> {
+        text.chars()
+            .map(|ch| engine.on_char(ch, hotstrings))
+            .collect()
     }
 
     #[test]

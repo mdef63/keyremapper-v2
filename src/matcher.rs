@@ -156,11 +156,16 @@ pub fn any_matches(filters: &[TargetProcess], foreground: &ForegroundInfo) -> bo
     if filters.is_empty() {
         return true;
     }
-    filters.iter().any(|filter| filter_matches(filter, foreground))
+    filters
+        .iter()
+        .any(|filter| filter_matches(filter, foreground))
 }
 
 fn non_empty(field: &Option<String>) -> Option<&str> {
-    field.as_deref().map(str::trim).filter(|value| !value.is_empty())
+    field
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
 }
 
 #[cfg(test)]
@@ -331,9 +336,18 @@ mod tests {
 
     #[test]
     fn path_normalization_handles_edge_cases() {
-        assert_eq!(normalize_path("C:\\Windows\\Notepad.exe"), "c:\\windows\\notepad.exe");
-        assert_eq!(normalize_path("C:/Windows/Notepad.exe"), "c:\\windows\\notepad.exe");
-        assert_eq!(normalize_path("C:\\\\Windows\\\\Notepad.exe"), "c:\\windows\\notepad.exe");
+        assert_eq!(
+            normalize_path("C:\\Windows\\Notepad.exe"),
+            "c:\\windows\\notepad.exe"
+        );
+        assert_eq!(
+            normalize_path("C:/Windows/Notepad.exe"),
+            "c:\\windows\\notepad.exe"
+        );
+        assert_eq!(
+            normalize_path("C:\\\\Windows\\\\Notepad.exe"),
+            "c:\\windows\\notepad.exe"
+        );
         assert_eq!(normalize_path("C:\\Windows\\"), "c:\\windows");
         assert_eq!(normalize_path("C:\\"), "c:\\");
         assert_eq!(normalize_path("  C:\\Windows  "), "c:\\windows");

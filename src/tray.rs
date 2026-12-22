@@ -12,21 +12,21 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, POINT, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, HBRUSH, HGDIOBJ};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIIF_INFO,
-    NOTIFYICONDATAW, Shell_NotifyIconW,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-    DestroyMenu, DestroyWindow, GetCursorPos, GetSystemMetrics, HICON, HWND_MESSAGE, ICONINFO,
-    IDC_ARROW, LoadCursorW, MF_CHECKED, MF_SEPARATOR, MENU_ITEM_FLAGS, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SetForegroundWindow, SM_CXSMICON, TPM_RIGHTBUTTON, TrackPopupMenu, WM_COMMAND,
-    WM_LBUTTONDBLCLK, WM_RBUTTONUP, WNDCLASSEXW,
+    DestroyMenu, DestroyWindow, GetCursorPos, GetSystemMetrics, LoadCursorW, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SetForegroundWindow, TrackPopupMenu, HICON, HWND_MESSAGE,
+    ICONINFO, IDC_ARROW, MENU_ITEM_FLAGS, MF_CHECKED, MF_POPUP, MF_SEPARATOR, SM_CXSMICON,
+    TPM_RIGHTBUTTON, WM_COMMAND, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WNDCLASSEXW,
 };
 
 const CLASS_NAME: &str = "KeyRemapperTrayWindow";
@@ -45,6 +45,10 @@ const MENU_EDITOR: usize = 103;
 const MENU_LOG: usize = 104;
 const MENU_FOLDER: usize = 105;
 const MENU_EXIT: usize = 106;
+/// Пункты подменю профилей: базовый профиль и далее профили по индексу.
+const MENU_PROFILE_BASE: usize = 200;
+/// Сколько профилей показывать в подменю трея.
+const TRAY_PROFILE_LIMIT: usize = 20;
 
 struct TrayState {
     enabled: Arc<AtomicBool>,
@@ -56,6 +60,9 @@ struct TrayState {
     /// Путь к конфигурации процесса перехвата — для пункта меню
     /// «Открыть папку с конфигурацией».
     config_path: PathBuf,
+    /// Переключение профиля из меню трея (запрос обрабатывает поток
+    /// наблюдения за профилями).
+    profile_switch: Option<Box<dyn Fn(Option<String>) + Send + Sync>>,
 }
 
 static STATE: AtomicPtr<TrayState> = AtomicPtr::new(std::ptr::null_mut());
@@ -71,11 +78,12 @@ pub fn install(
     enabled: Arc<AtomicBool>,
     notifications: Arc<AtomicBool>,
     config_path: PathBuf,
+    profile_switch: Option<Box<dyn Fn(Option<String>) + Send + Sync>>,
 ) -> Result<()> {
     if INSTALLED.swap(true, Ordering::AcqRel) {
         return Ok(());
     }
-    let result = unsafe { install_inner(enabled, notifications, config_path) };
+    let result = unsafe { install_inner(enabled, notifications, config_path, profile_switch) };
     if result.is_err() {
         INSTALLED.store(false, Ordering::Release);
     }
@@ -117,9 +125,10 @@ unsafe fn install_inner(
     enabled: Arc<AtomicBool>,
     notifications: Arc<AtomicBool>,
     config_path: PathBuf,
+    profile_switch: Option<Box<dyn Fn(Option<String>) + Send + Sync>>,
 ) -> Result<()> {
-    let icon = build_icon(enabled.load(Ordering::Acquire))
-        .context("не удалось создать значок трея")?;
+    let icon =
+        build_icon(enabled.load(Ordering::Acquire)).context("не удалось создать значок трея")?;
 
     let hmodule = GetModuleHandleW(PCWSTR::null())?;
     let hinstance = HINSTANCE(hmodule.0);
@@ -175,6 +184,7 @@ unsafe fn install_inner(
         hwnd,
         icon,
         config_path,
+        profile_switch,
     });
     let ptr = Box::into_raw(state);
     STATE.store(ptr, Ordering::Release);
@@ -226,7 +236,12 @@ pub fn request_toggle_refresh() {
         return;
     }
     unsafe {
-        let _ = PostMessageW(HWND(hwnd), WM_TRAY_REFRESH, WPARAM::default(), LPARAM::default());
+        let _ = PostMessageW(
+            HWND(hwnd),
+            WM_TRAY_REFRESH,
+            WPARAM::default(),
+            LPARAM::default(),
+        );
     }
 }
 
@@ -288,7 +303,12 @@ fn update_after_toggle() {
     }
 }
 
-unsafe extern "system" fn tray_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe extern "system" fn tray_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     match msg {
         WM_TRAY_REFRESH => {
             update_after_toggle();
@@ -355,6 +375,32 @@ unsafe extern "system" fn tray_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                     PostQuitMessage(0);
                     LRESULT(0)
                 }
+                id if id >= MENU_PROFILE_BASE => {
+                    let ptr = STATE.load(Ordering::Acquire);
+                    if ptr.is_null() {
+                        return DefWindowProcW(hwnd, msg, wparam, lparam);
+                    }
+                    let state = &*ptr;
+                    let name = if id == MENU_PROFILE_BASE {
+                        Some(None)
+                    } else {
+                        let profiles =
+                            crate::config::Config::list_profiles_near(&state.config_path);
+                        profiles.get(id - MENU_PROFILE_BASE - 1).cloned().map(Some)
+                    };
+                    if let Some(name) = name {
+                        if let Some(switch) = &state.profile_switch {
+                            switch(name.clone());
+                            match name {
+                                Some(profile) => {
+                                    log::info!("выбран профиль {profile:?} из меню трея")
+                                }
+                                None => log::info!("выбран основной профиль из меню трея"),
+                            }
+                        }
+                    }
+                    LRESULT(0)
+                }
                 _ => DefWindowProcW(hwnd, msg, wparam, lparam),
             }
         }
@@ -404,14 +450,79 @@ unsafe fn show_menu(hwnd: HWND) {
     let exit_label = to_wide("Выход");
 
     // MF_STRING = 0: обычный текстовый пункт; галочка добавляется поверх.
-    let toggle_flags = if enabled { MF_CHECKED } else { MENU_ITEM_FLAGS(0) };
-    let _ = AppendMenuW(menu, toggle_flags, MENU_TOGGLE, PCWSTR(toggle_label.as_ptr()));
-    let _ = AppendMenuW(menu, MENU_ITEM_FLAGS(0), MENU_RELOAD, PCWSTR(reload_label.as_ptr()));
-    let _ = AppendMenuW(menu, MENU_ITEM_FLAGS(0), MENU_EDITOR, PCWSTR(editor_label.as_ptr()));
-    let _ = AppendMenuW(menu, MENU_ITEM_FLAGS(0), MENU_LOG, PCWSTR(log_label.as_ptr()));
-    let _ = AppendMenuW(menu, MENU_ITEM_FLAGS(0), MENU_FOLDER, PCWSTR(folder_label.as_ptr()));
+    let toggle_flags = if enabled {
+        MF_CHECKED
+    } else {
+        MENU_ITEM_FLAGS(0)
+    };
+    let _ = AppendMenuW(
+        menu,
+        toggle_flags,
+        MENU_TOGGLE,
+        PCWSTR(toggle_label.as_ptr()),
+    );
+    let _ = AppendMenuW(
+        menu,
+        MENU_ITEM_FLAGS(0),
+        MENU_RELOAD,
+        PCWSTR(reload_label.as_ptr()),
+    );
+    // Подменю «Профиль»: базовый и профили рядом с конфигом.
+    let profiles = crate::config::Config::list_profiles_near(&state.config_path);
+    if !profiles.is_empty() {
+        if let Ok(submenu) = CreatePopupMenu() {
+            let mut labels: Vec<Vec<u16>> = Vec::new();
+            let base = to_wide("Основной");
+            labels.push(base);
+            let _ = AppendMenuW(
+                submenu,
+                MENU_ITEM_FLAGS(0),
+                MENU_PROFILE_BASE,
+                PCWSTR(labels.last().unwrap().as_ptr()),
+            );
+            for (index, profile) in profiles.iter().take(TRAY_PROFILE_LIMIT).enumerate() {
+                labels.push(to_wide(profile));
+                let _ = AppendMenuW(
+                    submenu,
+                    MENU_ITEM_FLAGS(0),
+                    MENU_PROFILE_BASE + 1 + index,
+                    PCWSTR(labels.last().unwrap().as_ptr()),
+                );
+            }
+            let profile_label = to_wide("Профиль");
+            let _ = AppendMenuW(
+                menu,
+                MF_POPUP,
+                submenu.0 as usize,
+                PCWSTR(profile_label.as_ptr()),
+            );
+        }
+    }
+    let _ = AppendMenuW(
+        menu,
+        MENU_ITEM_FLAGS(0),
+        MENU_EDITOR,
+        PCWSTR(editor_label.as_ptr()),
+    );
+    let _ = AppendMenuW(
+        menu,
+        MENU_ITEM_FLAGS(0),
+        MENU_LOG,
+        PCWSTR(log_label.as_ptr()),
+    );
+    let _ = AppendMenuW(
+        menu,
+        MENU_ITEM_FLAGS(0),
+        MENU_FOLDER,
+        PCWSTR(folder_label.as_ptr()),
+    );
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-    let _ = AppendMenuW(menu, MENU_ITEM_FLAGS(0), MENU_EXIT, PCWSTR(exit_label.as_ptr()));
+    let _ = AppendMenuW(
+        menu,
+        MENU_ITEM_FLAGS(0),
+        MENU_EXIT,
+        PCWSTR(exit_label.as_ptr()),
+    );
 
     // Меню не закрывается кликом мимо без окна-владельца во foreground.
     let _ = SetForegroundWindow(hwnd);
@@ -485,7 +596,9 @@ const CAP_COLOR_DISABLED: [u8; 4] = [0xAF, 0xA3, 0x9C, 0xFF];
 const GLYPH_COLOR: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
 
 /// Буква F в растре 5x7.
-const F_GLYPH: [u8; 7] = [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000];
+const F_GLYPH: [u8; 7] = [
+    0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000,
+];
 
 /// Степень суперсемплинга значка: 4×4 подвыборки на пиксель.
 const AA_SAMPLES: i32 = 4;
@@ -509,7 +622,11 @@ fn icon_metrics(size: i32) -> (i32, i32, i32) {
 /// Фолбэк 16, если метрика недоступна.
 fn tray_icon_size() -> i32 {
     let metrics = unsafe { GetSystemMetrics(SM_CXSMICON) };
-    if metrics > 0 { metrics } else { TRAY_ICON_SIZE }
+    if metrics > 0 {
+        metrics
+    } else {
+        TRAY_ICON_SIZE
+    }
 }
 
 /// Множитель яркости подвыборки внутри «клавиши»: лёгкий блик сверху
@@ -540,8 +657,20 @@ fn cap_contains_f(size: i32, fx: f32, fy: f32) -> bool {
     let r = radius as f32;
     let cx = lo + r;
     let cy = lo + r;
-    let dx = if fx < cx { cx - fx } else if fx > hi - r { fx - (hi - r) } else { 0.0 };
-    let dy = if fy < cy { cy - fy } else if fy > hi - r { fy - (hi - r) } else { 0.0 };
+    let dx = if fx < cx {
+        cx - fx
+    } else if fx > hi - r {
+        fx - (hi - r)
+    } else {
+        0.0
+    };
+    let dy = if fy < cy {
+        cy - fy
+    } else if fy > hi - r {
+        fy - (hi - r)
+    } else {
+        0.0
+    };
     if dx == 0.0 || dy == 0.0 {
         return true;
     }
@@ -573,7 +702,11 @@ fn icon_pixel(size: i32, x: i32, y: i32, enabled: bool) -> Option<[u8; 4]> {
     if inside == 0 {
         return None;
     }
-    let base = if enabled { CAP_COLOR } else { CAP_COLOR_DISABLED };
+    let base = if enabled {
+        CAP_COLOR
+    } else {
+        CAP_COLOR_DISABLED
+    };
     let shade = shade_sum / inside as f32;
     let alpha = ((inside as f32 / (AA_SAMPLES * AA_SAMPLES) as f32) * 255.0).round() as u8;
     Some([
@@ -756,7 +889,10 @@ mod tests {
         // Пиксель растра буквы — белый.
         assert_eq!(icon_pixel(ICON_SIZE, 8, 5, true), Some(GLYPH_COLOR));
         // Выключенный перехват: клавиша серая, буква остаётся белой.
-        assert_eq!(icon_pixel(ICON_SIZE, 27, 16, false), Some(CAP_COLOR_DISABLED));
+        assert_eq!(
+            icon_pixel(ICON_SIZE, 27, 16, false),
+            Some(CAP_COLOR_DISABLED)
+        );
         assert_eq!(icon_pixel(ICON_SIZE, 8, 5, false), Some(GLYPH_COLOR));
     }
 
@@ -779,7 +915,10 @@ mod tests {
     #[test]
     fn icon_rgba_supports_tray_size() {
         let (width, height, rgba) = icon_rgba(TRAY_ICON_SIZE as u32);
-        assert_eq!((width, height), (TRAY_ICON_SIZE as u32, TRAY_ICON_SIZE as u32));
+        assert_eq!(
+            (width, height),
+            (TRAY_ICON_SIZE as u32, TRAY_ICON_SIZE as u32)
+        );
         assert_eq!(rgba.len(), (TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4) as usize);
         // Центр 16×16 — цвет клавиши (не буква): #3B82F6 в RGBA.
         let index = ((8 * TRAY_ICON_SIZE) + 8) as usize * 4;
@@ -801,18 +940,35 @@ mod tests {
         // Глиф 5×7 с масштабом должен помещаться в «клавишу» с отступом.
         for size in [16, 20, 24, 32, 48] {
             let (margin, radius, scale) = icon_metrics(size);
-            assert!(5 * scale <= size - 2 * margin, "глиф не влезает по ширине: {size}");
-            assert!(7 * scale <= size - 2 * margin, "глиф не влезает по высоте: {size}");
+            assert!(
+                5 * scale <= size - 2 * margin,
+                "глиф не влезает по ширине: {size}"
+            );
+            assert!(
+                7 * scale <= size - 2 * margin,
+                "глиф не влезает по высоте: {size}"
+            );
             // Радиус скругления не должен выходить за половину клавиши.
-            assert!(2 * radius <= size - 2 * margin, "радиус слишком большой: {size}");
+            assert!(
+                2 * radius <= size - 2 * margin,
+                "радиус слишком большой: {size}"
+            );
         }
     }
 
     #[test]
     fn corner_pixels_are_transparent_for_all_sizes() {
         for size in [16, 20, 24, 32, 48] {
-            assert_eq!(icon_pixel(size, 0, 0, true), None, "угол должен быть прозрачным: {size}");
-            assert_eq!(icon_pixel(size, size - 1, size - 1, false), None, "угол должен быть прозрачным: {size}");
+            assert_eq!(
+                icon_pixel(size, 0, 0, true),
+                None,
+                "угол должен быть прозрачным: {size}"
+            );
+            assert_eq!(
+                icon_pixel(size, size - 1, size - 1, false),
+                None,
+                "угол должен быть прозрачным: {size}"
+            );
         }
     }
 
@@ -835,7 +991,11 @@ mod tests {
         // Пиксель (3, 3) при 32×32 лежит на дуге скругления: часть
         // подвыборок внутри, часть снаружи → альфа строго промежуточная.
         let pixel = icon_pixel(ICON_SIZE, 3, 3, true).expect("пиксель дуги должен быть виден");
-        assert!((1..255).contains(&pixel[3]), "ожидалась смешанная альфа: {}", pixel[3]);
+        assert!(
+            (1..255).contains(&pixel[3]),
+            "ожидалась смешанная альфа: {}",
+            pixel[3]
+        );
         // Пиксель (4, 4) уже целиком внутри дуги — альфа максимальная.
         let inside = icon_pixel(ICON_SIZE, 4, 4, true).expect("пиксель дуги виден");
         assert_eq!(inside[3], 255);

@@ -4,7 +4,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::datetime;
@@ -26,9 +26,7 @@ pub const BACKUP_KEEP: usize = 10;
 
 /// Клавиши F1-F12. Порядок объявления задаёт порядок сериализации в JSON,
 /// поэтому в файле ключи идут как F1, F2, ... F12, а не F1, F10, F11, F2.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum KeyId {
     F1,
     F2,
@@ -552,7 +550,10 @@ pub fn hotkey_label(modifiers: &[Modifier], key: HotkeyKey) -> String {
 /// Проверка списка модификаторов: не больше трёх и без дублей.
 fn validate_modifiers(modifiers: &[Modifier]) -> Option<String> {
     if modifiers.len() > 3 {
-        return Some(format!("модификаторов больше трёх (получено {})", modifiers.len()));
+        return Some(format!(
+            "модификаторов больше трёх (получено {})",
+            modifiers.len()
+        ));
     }
     let mut seen = std::collections::HashSet::new();
     for modifier in modifiers {
@@ -715,17 +716,26 @@ pub const MAX_DELAY_MS: u64 = 10_000;
 /// Максимальная пауза перед вставкой (`settings.pre_insert_delay_ms`).
 pub const MAX_PRE_INSERT_DELAY_MS: u64 = 5_000;
 
-fn validate_step(prefix: &str, index: usize, step: &Step, now: &chrono::DateTime<chrono::Local>) -> Option<ConfigIssue> {
+fn validate_step(
+    prefix: &str,
+    index: usize,
+    step: &Step,
+    now: &chrono::DateTime<chrono::Local>,
+) -> Option<ConfigIssue> {
     let issue = |text: String| ConfigIssue::from_text(&format!("{prefix}: {text}"));
     match step {
         Step::Text { value } => {
             if value.is_empty() {
-                return Some(issue(format!("шаг {index} последовательности — пустой текст")));
+                return Some(issue(format!(
+                    "шаг {index} последовательности — пустой текст"
+                )));
             }
         }
         Step::SpecialChar { value } => {
             if value.is_empty() {
-                return Some(issue(format!("шаг {index} последовательности — пустой символ")));
+                return Some(issue(format!(
+                    "шаг {index} последовательности — пустой символ"
+                )));
             }
         }
         Step::DateTime { format } => {
@@ -903,10 +913,20 @@ impl TargetProcess {
     /// Человекочитаемое описание фильтра.
     pub fn describe(&self) -> String {
         let mut parts = Vec::new();
-        if let Some(n) = self.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(n) = self
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             parts.push(format!("имя: {n}"));
         }
-        if let Some(p) = self.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(p) = self
+            .path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             parts.push(format!("путь: {p}"));
         }
         if let Some(t) = self
@@ -1195,10 +1215,15 @@ impl Config {
 
         let now = chrono::Local::now();
         for (key, remapping) in &self.remappings {
-            issues.extend(validate_remapping_actions(&key.to_string(), remapping, &now));
+            issues.extend(validate_remapping_actions(
+                &key.to_string(),
+                remapping,
+                &now,
+            ));
         }
 
-        let mut seen_triggers: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut seen_triggers: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
         for (i, hotstring) in self.hotstrings.iter().enumerate() {
             let trigger = hotstring.trigger.trim();
             if trigger.is_empty() {
@@ -1359,8 +1384,9 @@ impl Config {
             LoadOutcome::Missing => {
                 let config = Config::default();
                 config.validate()?;
-                Config::save_atomic(path, &config)
-                    .with_context(|| format!("не удалось создать конфигурацию {}", path.display()))?;
+                Config::save_atomic(path, &config).with_context(|| {
+                    format!("не удалось создать конфигурацию {}", path.display())
+                })?;
                 log::info!("создан новый файл конфигурации: {}", path.display());
                 Ok(config)
             }
@@ -1371,7 +1397,8 @@ impl Config {
                 let mut message = format!("файл конфигурации повреждён: {error}");
                 match backup {
                     Some(path) => {
-                        message.push_str(&format!("\nРезервная копия сохранена: {}", path.display()));
+                        message
+                            .push_str(&format!("\nРезервная копия сохранена: {}", path.display()));
                     }
                     None => message.push_str("\nРезервную копию создать не удалось."),
                 }
@@ -1389,12 +1416,7 @@ impl Config {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(LoadOutcome::Missing)
             }
-            Err(err) => {
-                return Err(anyhow!(
-                    "не удалось прочитать {}: {err}",
-                    path.display()
-                ))
-            }
+            Err(err) => return Err(anyhow!("не удалось прочитать {}: {err}", path.display())),
         };
         let text = strip_bom(&raw);
 
@@ -1416,7 +1438,9 @@ impl Config {
                 Ok(()) => Ok(LoadOutcome::Loaded(config)),
                 // Валидный JSON, но конфиг не прошёл проверку: это не «повреждение» —
                 // файл не трогаем.
-                Err(err) => Ok(LoadOutcome::Invalid { error: err.to_string() }),
+                Err(err) => Ok(LoadOutcome::Invalid {
+                    error: err.to_string(),
+                }),
             },
             Err(err) => Ok(LoadOutcome::Corrupted {
                 error: err.to_string(),
@@ -1477,7 +1501,8 @@ impl Config {
             .with_context(|| format!("не удалось создать временный файл {}", tmp_path.display()))?;
         file.write_all(json.as_bytes())
             .with_context(|| format!("не удалось записать {}", tmp_path.display()))?;
-        file.write_all(b"\n").context("не удалось завершить запись файла")?;
+        file.write_all(b"\n")
+            .context("не удалось завершить запись файла")?;
         file.sync_all()
             .context("не удалось сбросить данные файла на диск")?;
         drop(file);
@@ -1485,9 +1510,8 @@ impl Config {
         if fs::rename(&tmp_path, path).is_err() {
             // На Windows переименование поверх существующего файла может не сработать.
             let _ = fs::remove_file(path);
-            fs::rename(&tmp_path, path).with_context(|| {
-                format!("не удалось заменить файл {}", path.display())
-            })?;
+            fs::rename(&tmp_path, path)
+                .with_context(|| format!("не удалось заменить файл {}", path.display()))?;
         }
 
         log::debug!("конфигурация сохранена: {}", path.display());
@@ -1536,8 +1560,13 @@ pub enum LoadOutcome {
     Missing,
     /// JSON прочитан, но конфигурация не прошла валидацию.
     /// Файл НЕ переименовывается и НЕ изменяется.
-    Invalid { error: String },
-    Corrupted { error: String, backup: Option<PathBuf> },
+    Invalid {
+        error: String,
+    },
+    Corrupted {
+        error: String,
+        backup: Option<PathBuf>,
+    },
 }
 
 /// Убирает BOM в начале файла: некоторые редакторы сохраняют UTF-8
@@ -1577,12 +1606,21 @@ pub(crate) fn backup_before_overwrite_with_stamp(
         return Ok(None);
     }
     let dir = backup_dir_for(path);
-    fs::create_dir_all(&dir)
-        .with_context(|| format!("не удалось создать каталог резервных копий {}", dir.display()))?;
+    fs::create_dir_all(&dir).with_context(|| {
+        format!(
+            "не удалось создать каталог резервных копий {}",
+            dir.display()
+        )
+    })?;
     let stem = backup_stem(path);
     let backup = unique_backup_path(&dir, &stem, stamp);
-    fs::copy(path, &backup)
-        .with_context(|| format!("не удалось скопировать {} в {}", path.display(), backup.display()))?;
+    fs::copy(path, &backup).with_context(|| {
+        format!(
+            "не удалось скопировать {} в {}",
+            path.display(),
+            backup.display()
+        )
+    })?;
     rotate_backups(&dir, &stem, &backup);
     log::debug!("резервная копия конфигурации: {}", backup.display());
     Ok(Some(backup))
@@ -1656,7 +1694,10 @@ fn rotate_backups(dir: &Path, stem: &str, fresh: &Path) {
             continue;
         }
         if let Err(err) = fs::remove_file(&path) {
-            log::warn!("не удалось удалить старую резервную копию {}: {err}", path.display());
+            log::warn!(
+                "не удалось удалить старую резервную копию {}: {err}",
+                path.display()
+            );
         }
     }
 }
@@ -1665,7 +1706,9 @@ fn backup_corrupted_file(path: &Path) -> Option<PathBuf> {
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let backup = path.with_file_name(format!(
         "{}.{stamp}.bak",
-        path.file_name().and_then(|n| n.to_str()).unwrap_or("config")
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("config")
     ));
     match fs::rename(path, &backup) {
         Ok(()) => {
@@ -1728,19 +1771,17 @@ mod tests {
     #[test]
     fn repository_example_config_is_valid() {
         let config = Config::from_json_str(include_str!("../config.json")).unwrap();
-        assert!(config.validate_all().is_empty(), "{:?}", config.validate_all());
+        assert!(
+            config.validate_all().is_empty(),
+            "{:?}",
+            config.validate_all()
+        );
         assert_eq!(config.version, CONFIG_VERSION);
     }
 
     #[test]
     fn key_ordering_is_natural() {
-        let keys = vec![
-            KeyId::F10,
-            KeyId::F2,
-            KeyId::F12,
-            KeyId::F1,
-            KeyId::F11,
-        ];
+        let keys = vec![KeyId::F10, KeyId::F2, KeyId::F12, KeyId::F1, KeyId::F11];
         let mut sorted = keys.clone();
         sorted.sort();
         assert_eq!(
@@ -1789,12 +1830,13 @@ mod tests {
     #[test]
     fn serializes_with_expected_shape() {
         let mut config = Config::default();
-        config
-            .remappings
-            .insert(KeyId::F2, Remapping::SpecialChar {
+        config.remappings.insert(
+            KeyId::F2,
+            Remapping::SpecialChar {
                 value: "₽".to_string(),
                 label: None,
-            });
+            },
+        );
 
         let json = serde_json::to_string(&config).unwrap();
         assert!(json.contains("\"version\":3"), "{json}");
@@ -1828,7 +1870,10 @@ mod tests {
         let config: Config = serde_json::from_str(json).unwrap();
         assert_eq!(config.version, 3);
         assert_eq!(config.target_processes.len(), 1);
-        assert_eq!(config.target_processes[0].name.as_deref(), Some("notepad.exe"));
+        assert_eq!(
+            config.target_processes[0].name.as_deref(),
+            Some("notepad.exe")
+        );
         assert!(config.target_processes[0].title_regex.is_none());
         assert_eq!(config.remappings.len(), 3);
         assert!(matches!(
@@ -1984,9 +2029,13 @@ mod tests {
             KeyId::F3,
             Remapping::Sequence {
                 steps: vec![
-                    Step::Text { value: "Иван".to_string() },
+                    Step::Text {
+                        value: "Иван".to_string(),
+                    },
                     Step::Key { key: StepKey::Tab },
-                    Step::Text { value: "иванов@example.com".to_string() },
+                    Step::Text {
+                        value: "иванов@example.com".to_string(),
+                    },
                     Step::Delay { ms: 50 },
                 ],
             },
@@ -1999,7 +2048,9 @@ mod tests {
         assert_eq!(parsed, config);
 
         // Пустая последовательность — ошибка.
-        config.remappings.insert(KeyId::F4, Remapping::Sequence { steps: vec![] });
+        config
+            .remappings
+            .insert(KeyId::F4, Remapping::Sequence { steps: vec![] });
         assert!(config.validate().is_err());
 
         // Пауза выше максимума — ошибка.
@@ -2007,7 +2058,9 @@ mod tests {
         config.remappings.insert(
             KeyId::F4,
             Remapping::Sequence {
-                steps: vec![Step::Delay { ms: MAX_DELAY_MS + 1 }],
+                steps: vec![Step::Delay {
+                    ms: MAX_DELAY_MS + 1,
+                }],
             },
         );
         assert!(config.validate().is_err());
@@ -2017,23 +2070,38 @@ mod tests {
     fn validation_rejects_bad_hotstrings() {
         // Пустой триггер.
         let mut config = Config::default();
-        config.hotstrings.push(Hotstring { trigger: "  ".to_string(), value: "текст".to_string() });
+        config.hotstrings.push(Hotstring {
+            trigger: "  ".to_string(),
+            value: "текст".to_string(),
+        });
         assert!(config.validate().is_err());
 
         // Пробел в триггере.
         let mut config = Config::default();
-        config.hotstrings.push(Hotstring { trigger: ";д говор".to_string(), value: "текст".to_string() });
+        config.hotstrings.push(Hotstring {
+            trigger: ";д говор".to_string(),
+            value: "текст".to_string(),
+        });
         assert!(config.validate().is_err());
 
         // Пустое значение.
         let mut config = Config::default();
-        config.hotstrings.push(Hotstring { trigger: ";д".to_string(), value: " ".to_string() });
+        config.hotstrings.push(Hotstring {
+            trigger: ";д".to_string(),
+            value: " ".to_string(),
+        });
         assert!(config.validate().is_err());
 
         // Повторяющийся триггер (регистр не важен).
         let mut config = Config::default();
-        config.hotstrings.push(Hotstring { trigger: ";Д".to_string(), value: "один".to_string() });
-        config.hotstrings.push(Hotstring { trigger: ";д".to_string(), value: "два".to_string() });
+        config.hotstrings.push(Hotstring {
+            trigger: ";Д".to_string(),
+            value: "один".to_string(),
+        });
+        config.hotstrings.push(Hotstring {
+            trigger: ";д".to_string(),
+            value: "два".to_string(),
+        });
         let err = config.validate().unwrap_err();
         assert!(err.to_string().contains("триггер"), "{err}");
     }
@@ -2042,7 +2110,10 @@ mod tests {
     fn validate_all_collects_every_issue() {
         let mut config = Config::default();
         config.target_processes.push(TargetProcess::new(""));
-        config.hotstrings.push(Hotstring { trigger: String::new(), value: "текст".to_string() });
+        config.hotstrings.push(Hotstring {
+            trigger: String::new(),
+            value: "текст".to_string(),
+        });
 
         let issues = config.validate_all();
         assert_eq!(issues.len(), 2, "{issues:?}");
@@ -2065,7 +2136,10 @@ mod tests {
         );
 
         let json = serde_json::to_string(&config).unwrap();
-        assert!(json.contains('₽'), "UTF-8 должен сохраняться как есть: {json}");
+        assert!(
+            json.contains('₽'),
+            "UTF-8 должен сохраняться как есть: {json}"
+        );
         let parsed: Config = serde_json::from_str(&json).unwrap();
         assert_eq!(
             parsed.remappings[&KeyId::F1],
@@ -2082,7 +2156,9 @@ mod tests {
         let path = dir.join("config.json");
 
         let mut config = Config::default();
-        config.target_processes.push(TargetProcess::new("notepad.exe"));
+        config
+            .target_processes
+            .push(TargetProcess::new("notepad.exe"));
         config.remappings.insert(
             KeyId::F5,
             Remapping::Text {
@@ -2187,7 +2263,11 @@ mod tests {
         Config::save_atomic(&path, &Config::default()).unwrap();
 
         let bytes = fs::read(&path).unwrap();
-        assert_eq!(&bytes[..1], b"{", "файл должен начинаться с открывающей скобки, без BOM");
+        assert_eq!(
+            &bytes[..1],
+            b"{",
+            "файл должен начинаться с открывающей скобки, без BOM"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2277,7 +2357,10 @@ mod tests {
             },
         );
         let err = config.validate().unwrap_err();
-        assert!(err.to_string().contains("повторяющийся модификатор"), "{err}");
+        assert!(
+            err.to_string().contains("повторяющийся модификатор"),
+            "{err}"
+        );
 
         // Шаг последовательности проверяется так же.
         let mut config = Config::default();
@@ -2304,7 +2387,9 @@ mod tests {
                         modifiers: vec![Modifier::Ctrl],
                         key: HotkeyKey::C,
                     },
-                    Step::Key { key: StepKey::Enter },
+                    Step::Key {
+                        key: StepKey::Enter,
+                    },
                 ],
             },
         );
@@ -2329,7 +2414,12 @@ mod tests {
         match &config.remappings[&KeyId::F1] {
             Remapping::Sequence { steps } => {
                 assert_eq!(steps[0], Step::Key { key: StepKey::Tab });
-                assert_eq!(steps[1], Step::Key { key: StepKey::Enter });
+                assert_eq!(
+                    steps[1],
+                    Step::Key {
+                        key: StepKey::Enter
+                    }
+                );
             }
             other => panic!("{other:?}"),
         }
@@ -2571,7 +2661,11 @@ mod tests {
         let issues = config.validate_all();
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].path, "profile_rules[0].process");
-        assert!(issues[0].message.contains("title_regex"), "{}", issues[0].message);
+        assert!(
+            issues[0].message.contains("title_regex"),
+            "{}",
+            issues[0].message
+        );
 
         // Неверное имя профиля.
         let mut config = Config::default();
@@ -2657,7 +2751,10 @@ mod tests {
         for version in [0, 4] {
             let json = format!(r#"{{"version": {version}}}"#);
             let config = Config::from_json_str(&json).unwrap();
-            assert_eq!(config.version, version, "версия {version} не должна мигрировать");
+            assert_eq!(
+                config.version, version,
+                "версия {version} не должна мигрировать"
+            );
             let issues = config.validate_all();
             assert_eq!(issues.len(), 1, "{issues:?}");
             assert_eq!(
@@ -2683,7 +2780,10 @@ mod tests {
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().ends_with(".bak"))
             .collect();
-        assert!(backups.is_empty(), "резервная копия для чужой версии не нужна");
+        assert!(
+            backups.is_empty(),
+            "резервная копия для чужой версии не нужна"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2782,9 +2882,12 @@ mod tests {
 
     fn write_valid_v3(path: &Path) -> PathBuf {
         let mut config = Config::default();
-        config
-            .remappings
-            .insert(KeyId::F1, Remapping::Text { value: "т".to_string() });
+        config.remappings.insert(
+            KeyId::F1,
+            Remapping::Text {
+                value: "т".to_string(),
+            },
+        );
         fs::write(path, serde_json::to_string(&config).unwrap()).unwrap();
         path.to_path_buf()
     }
@@ -2969,7 +3072,8 @@ mod tests {
             },
         );
         assert!(
-            issue_text(&config).contains("рабочий каталог запуска содержит недопустимый символ NUL"),
+            issue_text(&config)
+                .contains("рабочий каталог запуска содержит недопустимый символ NUL"),
             "{}",
             issue_text(&config)
         );
@@ -3134,7 +3238,9 @@ mod tests {
         assert_eq!(issues.len(), 1, "{issues:?}");
         assert_eq!(issues[0].path, "extra_remappings[0].keys");
         assert!(
-            issues[0].message.contains("уже используется как горячая клавиша"),
+            issues[0]
+                .message
+                .contains("уже используется как горячая клавиша"),
             "{}",
             issues[0].message
         );
@@ -3154,9 +3260,7 @@ mod tests {
         assert_eq!(issues.len(), 1, "{issues:?}");
         assert_eq!(issues[0].path, "extra_remappings[0].remapping");
         assert!(
-            issues[0]
-                .message
-                .contains("текст не может быть пустым"),
+            issues[0].message.contains("текст не может быть пустым"),
             "{}",
             issues[0].message
         );
@@ -3261,7 +3365,10 @@ mod profile_tests {
 
         let backup = backup_before_overwrite(&path).unwrap();
         assert!(backup.is_none());
-        assert!(!dir.join(BACKUP_DIR_NAME).exists(), "каталог backups не должен создаваться");
+        assert!(
+            !dir.join(BACKUP_DIR_NAME).exists(),
+            "каталог backups не должен создаваться"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -3274,7 +3381,9 @@ mod profile_tests {
         let path = dir.join("config.json");
         fs::write(&path, "старое").unwrap();
 
-        let backup = backup_before_overwrite(&path).unwrap().expect("копия должна создаться");
+        let backup = backup_before_overwrite(&path)
+            .unwrap()
+            .expect("копия должна создаться");
         assert_eq!(backup.parent(), Some(dir.join(BACKUP_DIR_NAME).as_path()));
         let name = backup.file_name().unwrap().to_string_lossy().to_string();
         assert!(name.starts_with("config-"), "{name}");
@@ -3302,7 +3411,9 @@ mod profile_tests {
         let mut second = Config::default();
         second.remappings.insert(
             KeyId::F1,
-            Remapping::Text { value: "второй".to_string() },
+            Remapping::Text {
+                value: "второй".to_string(),
+            },
         );
         Config::save_atomic(&path, &second).unwrap();
 
@@ -3334,7 +3445,9 @@ mod profile_tests {
             let content = format!("версия {n:02}");
             fs::write(&path, &content).unwrap();
             let stamp = format!("20260101-{n:06}");
-            backup_before_overwrite_with_stamp(&path, &stamp).unwrap().unwrap();
+            backup_before_overwrite_with_stamp(&path, &stamp)
+                .unwrap()
+                .unwrap();
         }
 
         let backups = dir.join(BACKUP_DIR_NAME);
@@ -3367,19 +3480,35 @@ mod profile_tests {
         fs::write(&game_path, "профиль").unwrap();
 
         // Две копии с одной меткой — вторая получает суффикс _2.
-        let first = backup_before_overwrite_with_stamp(&path, "20260101-120000").unwrap().unwrap();
-        let second = backup_before_overwrite_with_stamp(&path, "20260101-120000").unwrap().unwrap();
-        assert!(first.file_name().unwrap().to_string_lossy().ends_with("-120000.json"));
-        assert!(second.file_name().unwrap().to_string_lossy().ends_with("-120000_2.json"));
+        let first = backup_before_overwrite_with_stamp(&path, "20260101-120000")
+            .unwrap()
+            .unwrap();
+        let second = backup_before_overwrite_with_stamp(&path, "20260101-120000")
+            .unwrap()
+            .unwrap();
+        assert!(first
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with("-120000.json"));
+        assert!(second
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with("-120000_2.json"));
 
         // 11 копий config и 2 копии config-game: у каждого stem свои 10/2.
         for n in 1..=11u32 {
             let stamp = format!("20260101-{n:06}");
-            backup_before_overwrite_with_stamp(&path, &stamp).unwrap().unwrap();
+            backup_before_overwrite_with_stamp(&path, &stamp)
+                .unwrap()
+                .unwrap();
         }
         for n in 1..=2u32 {
             let stamp = format!("20260101-{n:06}");
-            backup_before_overwrite_with_stamp(&game_path, &stamp).unwrap().unwrap();
+            backup_before_overwrite_with_stamp(&game_path, &stamp)
+                .unwrap()
+                .unwrap();
         }
 
         let backups = dir.join(BACKUP_DIR_NAME);
@@ -3399,8 +3528,14 @@ mod profile_tests {
         // 11 вызовов с метками 000001..000011 + две с 120000 = 13, ротация оставляет 10.
         assert_eq!(config_copies.len(), BACKUP_KEEP, "{names:?}");
         assert_eq!(game_copies.len(), 2, "{names:?}");
-        assert!(names.iter().any(|n| n.ends_with("-120000_2.json")), "{names:?}");
-        assert!(game_copies.iter().all(|n| n.ends_with(".json")), "{names:?}");
+        assert!(
+            names.iter().any(|n| n.ends_with("-120000_2.json")),
+            "{names:?}"
+        );
+        assert!(
+            game_copies.iter().all(|n| n.ends_with(".json")),
+            "{names:?}"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -1,6 +1,6 @@
 use anyhow::Result;
 
-use super::{ForegroundInfo, ForegroundProvider, ProcessEntry, collect_running_processes};
+use super::{collect_running_processes, ForegroundInfo, ForegroundProvider, ProcessEntry};
 
 /// Заглушка для не-Windows платформ: список процессов работает через sysinfo,
 /// сведения об активном окне пока недоступны.

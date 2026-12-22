@@ -16,8 +16,8 @@ const VALUE_NAME: &str = "KeyRemapper";
 pub fn register() -> Result<()> {
     use windows::core::PCWSTR;
     use windows::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPEN_CREATE_OPTIONS, REG_SZ,
-        RegCloseKey, RegCreateKeyExW, RegSetValueExW,
+        RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE,
+        REG_OPEN_CREATE_OPTIONS, REG_SZ,
     };
 
     let exe = std::env::current_exe()?;
@@ -47,10 +47,19 @@ pub fn register() -> Result<()> {
             anyhow::bail!("не удалось открыть раздел реестра автозапуска: {:?}", hr);
         }
 
-        let result = RegSetValueExW(key, PCWSTR(value_path.as_ptr()), 0, REG_SZ, Some(value_bytes.as_slice()));
+        let result = RegSetValueExW(
+            key,
+            PCWSTR(value_path.as_ptr()),
+            0,
+            REG_SZ,
+            Some(value_bytes.as_slice()),
+        );
         let _ = RegCloseKey(key);
         if !result.is_ok() {
-            anyhow::bail!("не удалось записать параметр автозапуска в реестр: {:?}", result);
+            anyhow::bail!(
+                "не удалось записать параметр автозапуска в реестр: {:?}",
+                result
+            );
         }
     }
 
@@ -62,7 +71,7 @@ pub fn register() -> Result<()> {
 pub fn unregister() -> Result<()> {
     use windows::core::PCWSTR;
     use windows::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_WRITE, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
+        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE,
     };
 
     let key_path = to_wide(RUN_KEY);
@@ -70,7 +79,13 @@ pub fn unregister() -> Result<()> {
 
     unsafe {
         let mut key = HKEY::default();
-        let hr = RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(key_path.as_ptr()), 0, KEY_WRITE, &mut key);
+        let hr = RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key_path.as_ptr()),
+            0,
+            KEY_WRITE,
+            &mut key,
+        );
         if !hr.is_ok() {
             return Ok(());
         }
@@ -78,7 +93,10 @@ pub fn unregister() -> Result<()> {
         let result = RegDeleteValueW(key, PCWSTR(value_path.as_ptr()));
         let _ = RegCloseKey(key);
         if !result.is_ok() && result.0 != 2 {
-            anyhow::bail!("не удалось удалить параметр автозапуска из реестра: {:?}", result);
+            anyhow::bail!(
+                "не удалось удалить параметр автозапуска из реестра: {:?}",
+                result
+            );
         }
     }
 
@@ -90,7 +108,7 @@ pub fn unregister() -> Result<()> {
 pub fn is_registered() -> Result<bool> {
     use windows::core::PCWSTR;
     use windows::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
     };
 
     let key_path = to_wide(RUN_KEY);
@@ -98,7 +116,13 @@ pub fn is_registered() -> Result<bool> {
 
     let mut key = HKEY::default();
     let hr = unsafe {
-        RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(key_path.as_ptr()), 0, KEY_READ, &mut key)
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key_path.as_ptr()),
+            0,
+            KEY_READ,
+            &mut key,
+        )
     };
     if !hr.is_ok() {
         return Ok(false);

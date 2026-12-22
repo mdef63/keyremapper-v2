@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use enigo::{Direction, Enigo, Keyboard, Key, Settings};
+use enigo::{Direction, Enigo, Key, Keyboard, Settings};
 use std::time::Duration;
 
 /// Одно действие при вставке: текст, нажатие клавиши, сочетание
@@ -149,8 +149,8 @@ impl TextInjector {
     /// Ошибка копирования или чтения — `Err`: вызывающий код решает,
     /// что показывать (пустая строка и запись в журнал).
     pub fn copy_selection(&mut self) -> Result<String> {
-        let mut clipboard = arboard::Clipboard::new()
-            .context("не удалось получить доступ к буферу обмена")?;
+        let mut clipboard =
+            arboard::Clipboard::new().context("не удалось получить доступ к буферу обмена")?;
         let saved: Option<String> = match clipboard.get_text() {
             Ok(prev) => Some(prev),
             Err(err) => {
@@ -192,8 +192,8 @@ impl TextInjector {
     /// чтения), вставка всё равно выполняется, а потеря прежнего содержимого
     /// только логируется.
     fn insert_via_clipboard(&mut self, text: &str) -> Result<()> {
-        let mut clipboard = arboard::Clipboard::new()
-            .context("не удалось получить доступ к буферу обмена")?;
+        let mut clipboard =
+            arboard::Clipboard::new().context("не удалось получить доступ к буферу обмена")?;
 
         // Пытаемся сохранить прежнее содержимое буфера обмена.
         let saved: Option<String> = match clipboard.get_text() {

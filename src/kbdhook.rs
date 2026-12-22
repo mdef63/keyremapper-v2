@@ -14,8 +14,8 @@
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
@@ -24,9 +24,9 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, HHOOK, KBDLLHOOKSTRUCT, MSG, MsgWaitForMultipleObjects,
-    PeekMessageW, PM_REMOVE, QS_ALLINPUT, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-    HC_ACTION, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, SetWindowsHookExW,
+    TranslateMessage, UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG, PM_REMOVE,
+    QS_ALLINPUT, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 use crate::hook::{HookEvent, PressedKeys, RawDecision, RawKeyDown};
@@ -117,8 +117,7 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
         let modifier_vks = spec.modifier_vks();
         let key_vk = spec.key.vk();
         drop(spec);
-        let pressed =
-            info.vkCode == key_vk && modifier_vks.iter().all(|vk| key_is_down(*vk));
+        let pressed = info.vkCode == key_vk && modifier_vks.iter().all(|vk| key_is_down(*vk));
         if pressed {
             // Автоповтор зажатой комбинации: подавляем клавишу, но не
             // переключаем перехват — иначе удержание «мигает» режимом.
@@ -236,12 +235,7 @@ fn refresh_hook() {
         if !old.0.is_null() {
             let _ = UnhookWindowsHookEx(old);
         }
-        match SetWindowsHookExW(
-            WH_KEYBOARD_LL,
-            Some(keyboard_hook),
-            HINSTANCE::default(),
-            0,
-        ) {
+        match SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), HINSTANCE::default(), 0) {
             Ok(hook) => {
                 HOOK_HANDLE.store(hook.0, Ordering::Release);
                 log::debug!("hook перехвата переустановлен (плановая проверка)");
@@ -269,6 +263,7 @@ pub fn run(
     hotkey: Arc<RwLock<HotkeySpec>>,
     notifications: Arc<AtomicBool>,
     config_path: PathBuf,
+    profile_switch: Option<Box<dyn Fn(Option<String>) + Send + Sync>>,
 ) -> Result<()> {
     let tray_enabled = Arc::clone(&enabled);
     let tray_notifications = Arc::clone(&notifications);
@@ -286,17 +281,17 @@ pub fn run(
     unsafe {
         // Значок трея обслуживается message loop'ом этого же потока,
         // поэтому создаётся до цикла разбора сообщений.
-        if let Err(err) = crate::tray::install(tray_enabled, tray_notifications, tray_config_path) {
+        if let Err(err) = crate::tray::install(
+            tray_enabled,
+            tray_notifications,
+            tray_config_path,
+            profile_switch,
+        ) {
             log::warn!("не удалось создать значок в трее: {err:#}");
         }
 
-        let hook = SetWindowsHookExW(
-            WH_KEYBOARD_LL,
-            Some(keyboard_hook),
-            HINSTANCE::default(),
-            0,
-        )
-        .context("не удалось установить перехватчик клавиш")?;
+        let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), HINSTANCE::default(), 0)
+            .context("не удалось установить перехватчик клавиш")?;
         HOOK_HANDLE.store(hook.0, Ordering::Release);
 
         // Low-level hook вызывается в контексте установившего его потока,
@@ -319,12 +314,8 @@ pub fn run(
             if quit {
                 break;
             }
-            let wait = MsgWaitForMultipleObjects(
-                None,
-                false,
-                HOOK_REFRESH_INTERVAL_MS,
-                QS_ALLINPUT,
-            );
+            let wait =
+                MsgWaitForMultipleObjects(None, false, HOOK_REFRESH_INTERVAL_MS, QS_ALLINPUT);
             if wait == WAIT_TIMEOUT {
                 refresh_hook();
             } else if wait == WAIT_FAILED {
@@ -358,16 +349,25 @@ mod tests {
     #[test]
     fn toggle_state_starts_enabled_and_flips() {
         let enabled = Arc::new(AtomicBool::new(true));
-        assert!(enabled.load(Ordering::Acquire), "по умолчанию перехват включён");
+        assert!(
+            enabled.load(Ordering::Acquire),
+            "по умолчанию перехват включён"
+        );
 
         // Логика переключения из keyboard_hook: fetch_xor(true) возвращает
         // предыдущее значение.
         let was_enabled = enabled.fetch_xor(true, Ordering::AcqRel);
         assert!(was_enabled);
-        assert!(!enabled.load(Ordering::Acquire), "после переключения выключен");
+        assert!(
+            !enabled.load(Ordering::Acquire),
+            "после переключения выключен"
+        );
 
         let was_enabled = enabled.fetch_xor(true, Ordering::AcqRel);
         assert!(!was_enabled);
-        assert!(enabled.load(Ordering::Acquire), "после повторного переключения включён");
+        assert!(
+            enabled.load(Ordering::Acquire),
+            "после повторного переключения включён"
+        );
     }
 }

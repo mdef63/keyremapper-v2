@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (no gui)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Clippy (gui)
+        run: cargo clippy --all-targets --features gui -- -D warnings
+
+      - name: Tests (no gui)
+        run: cargo test
+
+      - name: Tests (gui)
+        run: cargo test --features gui
+
+      - name: Build release
+        run: cargo build --release --features gui
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: keyremapper-windows-x64
+          path: target/release/keyremapper.exe

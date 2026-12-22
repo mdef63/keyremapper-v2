@@ -45,11 +45,7 @@ pub fn execute(config_path: Option<&Path>, profile: Option<&str>) -> Result<()> 
         console::print_line("Введите номер процесса, чтобы добавить его в целевые.");
         console::print_line("Введите 0, чтобы выйти.");
 
-        let Some(choice) = console::read_number_in_range(
-            "Номер: ",
-            0,
-            processes.len(),
-        ) else {
+        let Some(choice) = console::read_number_in_range("Номер: ", 0, processes.len()) else {
             console::print_line("Ввод завершён, выходим.");
             return Ok(());
         };
@@ -73,9 +69,10 @@ pub fn execute(config_path: Option<&Path>, profile: Option<&str>) -> Result<()> 
 
 fn add_process(config: &mut Config, entry: &ProcessEntry, path: &Path) {
     let already_present = config.target_processes.iter().any(|filter| {
-        filter.name.as_deref().is_some_and(|name| {
-            name.trim().eq_ignore_ascii_case(entry.name.trim())
-        })
+        filter
+            .name
+            .as_deref()
+            .is_some_and(|name| name.trim().eq_ignore_ascii_case(entry.name.trim()))
     });
 
     if already_present {
@@ -97,7 +94,9 @@ fn add_process(config: &mut Config, entry: &ProcessEntry, path: &Path) {
     )));
 
     if let Err(err) = Config::save_atomic(path, config) {
-        console::print_line(&console::red(&format!("Не удалось сохранить конфигурацию: {err:#}")));
+        console::print_line(&console::red(&format!(
+            "Не удалось сохранить конфигурацию: {err:#}"
+        )));
         config.target_processes.pop();
     } else {
         console::print_line(&console::green("Конфигурация сохранена."));
@@ -145,7 +144,10 @@ pub(crate) fn print_processes(processes: &[ProcessEntry]) {
     }
 
     console::print_line("");
-    console::print_line(&console::dim(&format!("Всего процессов: {}", processes.len())));
+    console::print_line(&console::dim(&format!(
+        "Всего процессов: {}",
+        processes.len()
+    )));
 }
 
 fn shorten_path(path: &str) -> String {

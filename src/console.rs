@@ -10,8 +10,8 @@ pub fn init() {
     #[cfg(windows)]
     unsafe {
         use windows::Win32::System::Console::{
-            CONSOLE_MODE, ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
             GetConsoleMode, GetStdHandle, SetConsoleCP, SetConsoleMode, SetConsoleOutputCP,
+            CONSOLE_MODE, ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
             STD_OUTPUT_HANDLE,
         };
         const CP_UTF8: u32 = 65001;
@@ -190,10 +190,7 @@ mod tests {
         // Терминал без NO_COLOR — цвет разрешён.
         assert!(color_enabled(true, None));
         // NO_COLOR с любым непустым значением выключает цвет.
-        assert!(!color_enabled(
-            true,
-            Some(std::ffi::OsString::from("1"))
-        ));
+        assert!(!color_enabled(true, Some(std::ffi::OsString::from("1"))));
         assert!(!color_enabled(
             true,
             Some(std::ffi::OsString::from("любой-значение"))
