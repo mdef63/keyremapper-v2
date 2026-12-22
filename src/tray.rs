@@ -22,10 +22,10 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-    DestroyMenu, DestroyWindow, GetCursorPos, HICON, HWND_MESSAGE, ICONINFO, IDC_ARROW, LoadCursorW,
-    MF_CHECKED, MF_SEPARATOR, MENU_ITEM_FLAGS, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SetForegroundWindow, TPM_RIGHTBUTTON, TrackPopupMenu, WM_COMMAND, WM_LBUTTONDBLCLK, WM_RBUTTONUP,
-    WNDCLASSEXW,
+    DestroyMenu, DestroyWindow, GetCursorPos, GetSystemMetrics, HICON, HWND_MESSAGE, ICONINFO,
+    IDC_ARROW, LoadCursorW, MF_CHECKED, MF_SEPARATOR, MENU_ITEM_FLAGS, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SetForegroundWindow, SM_CXSMICON, TPM_RIGHTBUTTON, TrackPopupMenu, WM_COMMAND,
+    WM_LBUTTONDBLCLK, WM_RBUTTONUP, WNDCLASSEXW,
 };
 
 const CLASS_NAME: &str = "KeyRemapperTrayWindow";
@@ -437,16 +437,18 @@ fn to_wide(value: &str) -> Vec<u16> {
 }
 
 // ---------------------------------------------------------------------------
-// Значок: скруглённая «клавиша» с белой буквой F, рисуется попиксельно.
-// Синяя — перехват включён, серая — выключен. Трею нужен размер 16×16,
-// окну GUI — 32×32; общий генератор `icon_rgba(size)`.
+// Значок: скруглённая «клавиша» с белой буквой F, рисуется попиксельно
+// с суперсемплингом 4×4 (гладкие углы, блик сверху и фаска снизу).
+// Синяя — перехват включён, серая — выключен. Трею нужен системный размер
+// маленького значка (16–32 при 125–200% DPI), окну GUI — [`ICON_SIZE`];
+// общий генератор `icon_rgba(size)`.
 // ---------------------------------------------------------------------------
 
 /// Размер значка окна GUI.
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub const ICON_SIZE: i32 = 32;
-/// Размер значка в трее: Windows масштабирует 16×16 сама, но свой
-/// 16×16 DIB рисует чётче, чем уменьшенная копия 32×32.
+/// Размер значка в трее по умолчанию: используется, когда системная
+/// метрика недоступна (см. [`tray_icon_size`]).
 const TRAY_ICON_SIZE: i32 = 16;
 /// Цвет «клавиши» в BGRA: #3B82F6.
 const CAP_COLOR: [u8; 4] = [0xF6, 0x82, 0x3B, 0xFF];
@@ -457,24 +459,101 @@ const GLYPH_COLOR: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
 /// Буква F в растре 5x7.
 const F_GLYPH: [u8; 7] = [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000];
 
+/// Степень суперсемплинга значка: 4×4 подвыборки на пиксель.
+const AA_SAMPLES: i32 = 4;
+
 /// Метрики значка для размера: (отступ, радиус скругления, масштаб глифа).
+/// Ветки покрывают типовые размеры значков Windows: 16, 20, 24 (DPI 125–200%),
+/// 32 (окно GUI) и 48 (крупные варианты).
 fn icon_metrics(size: i32) -> (i32, i32, i32) {
-    if size >= 32 {
+    if size >= 48 {
+        (3, 10, 4)
+    } else if size >= 32 {
         (2, 7, 3)
+    } else if size >= 20 {
+        (1, 5, 2)
     } else {
         (1, 4, 2)
     }
 }
 
-/// Пиксель значка в координатах сверху-вниз: цвет BGRA или None (прозрачно).
-fn icon_pixel(size: i32, x: i32, y: i32, enabled: bool) -> Option<[u8; 4]> {
-    if !in_cap(size, x, y) {
-        return None;
+/// Системный размер маленького значка (трей при 125–200% DPI — 20/24/32).
+/// Фолбэк 16, если метрика недоступна.
+fn tray_icon_size() -> i32 {
+    let metrics = unsafe { GetSystemMetrics(SM_CXSMICON) };
+    if metrics > 0 { metrics } else { TRAY_ICON_SIZE }
+}
+
+/// Множитель яркости подвыборки внутри «клавиши»: лёгкий блик сверху
+/// и тёмная фаска снизу придают объём. Вне полос — 1.0.
+fn cap_shade_factor(size: i32, fy: f32) -> f32 {
+    let (margin, _, _) = icon_metrics(size);
+    let lo = margin as f32;
+    let hi = (size - 1 - margin) as f32;
+    if fy < lo + 2.0 {
+        1.10
+    } else if fy > hi - 2.0 {
+        0.82
+    } else {
+        1.0
     }
+}
+
+/// Попадает ли непрерывная точка в скруглённую «клавишу».
+/// Границы расширены на полпикселя, чтобы крайние пиксели по прямой
+/// стороне закрашивались целиком, а сглаживались только углы.
+fn cap_contains_f(size: i32, fx: f32, fy: f32) -> bool {
+    let (margin, radius, _) = icon_metrics(size);
+    let lo = margin as f32 - 0.5;
+    let hi = (size - 1 - margin) as f32 + 0.5;
+    if fx < lo || fx > hi || fy < lo || fy > hi {
+        return false;
+    }
+    let r = radius as f32;
+    let cx = lo + r;
+    let cy = lo + r;
+    let dx = if fx < cx { cx - fx } else if fx > hi - r { fx - (hi - r) } else { 0.0 };
+    let dy = if fy < cy { cy - fy } else if fy > hi - r { fy - (hi - r) } else { 0.0 };
+    if dx == 0.0 || dy == 0.0 {
+        return true;
+    }
+    dx * dx + dy * dy <= r * r
+}
+
+/// Пиксель значка в координатах сверху-вниз: цвет BGRA или None (прозрачно).
+///
+/// Скругление углов сглаживается суперсемплингом 4×4 (альфа смешанная),
+/// блик и фаска придают «клавише» объём; растр буквы F рисуется жёстким
+/// контуром — белая F остаётся чёткой.
+fn icon_pixel(size: i32, x: i32, y: i32, enabled: bool) -> Option<[u8; 4]> {
     if in_glyph(size, x, y) {
         return Some(GLYPH_COLOR);
     }
-    Some(if enabled { CAP_COLOR } else { CAP_COLOR_DISABLED })
+    let mut inside = 0u32;
+    let mut shade_sum = 0.0f32;
+    let step = 1.0 / AA_SAMPLES as f32;
+    for sy in 0..AA_SAMPLES {
+        for sx in 0..AA_SAMPLES {
+            let fx = x as f32 + (sx as f32 + 0.5) * step;
+            let fy = y as f32 + (sy as f32 + 0.5) * step;
+            if cap_contains_f(size, fx, fy) {
+                inside += 1;
+                shade_sum += cap_shade_factor(size, fy);
+            }
+        }
+    }
+    if inside == 0 {
+        return None;
+    }
+    let base = if enabled { CAP_COLOR } else { CAP_COLOR_DISABLED };
+    let shade = shade_sum / inside as f32;
+    let alpha = ((inside as f32 / (AA_SAMPLES * AA_SAMPLES) as f32) * 255.0).round() as u8;
+    Some([
+        ((base[0] as f32) * shade).round().clamp(0.0, 255.0) as u8,
+        ((base[1] as f32) * shade).round().clamp(0.0, 255.0) as u8,
+        ((base[2] as f32) * shade).round().clamp(0.0, 255.0) as u8,
+        alpha,
+    ])
 }
 
 /// Значок как RGBA-пиксели сверху-вниз — для иконки окна GUI.
@@ -497,7 +576,10 @@ pub fn icon_rgba(size: u32) -> (u32, u32, Vec<u8>) {
     (size as u32, size as u32, rgba)
 }
 
-/// Принадлежит ли точка скруглённому прямоугольнику «клавиши».
+/// Принадлежит ли точка (центру пикселя) скруглённому прямоугольнику
+/// «клавиши». Используется тестами: боевая отрисовка идёт через
+/// [`cap_contains_f`] с суперсемплингом.
+#[cfg(test)]
 fn in_cap(size: i32, x: i32, y: i32) -> bool {
     let (margin, radius, _) = icon_metrics(size);
     let lo = margin;
@@ -545,7 +627,7 @@ fn in_glyph(size: i32, x: i32, y: i32) -> bool {
 }
 
 unsafe fn build_icon(enabled: bool) -> Result<HICON> {
-    let size = TRAY_ICON_SIZE;
+    let size = tray_icon_size();
     // DIB хранится снизу-вверх; строка 32 bpp = 4 байта на пиксель.
     let mut color = vec![0u8; (size * size * 4) as usize];
     for y in 0..size {
@@ -560,8 +642,10 @@ unsafe fn build_icon(enabled: bool) -> Result<HICON> {
         }
     }
 
-    // AND-маска 1 bpp: все нули — альфа целиком берётся из цветного DIB.
-    let mask = vec![0u8; ((size / 8) * size) as usize];
+    // AND-маска 1 bpp: все нули — альфа целиком берётся из цветного DIB;
+    // строки маски выравниваются по 4 байтам (стандарт BITMAPINFOHEADER).
+    let row_bytes = ((size + 31) / 32) * 4;
+    let mask = vec![0u8; (row_bytes * size) as usize];
 
     let hbm_color = CreateBitmap(size, size, 1, 32, Some(color.as_ptr() as *const _));
     if hbm_color.0.is_null() {
@@ -682,5 +766,81 @@ mod tests {
     fn to_wide_is_null_terminated() {
         let wide = to_wide("текст");
         assert_eq!(wide.last(), Some(&0u16));
+    }
+
+    #[test]
+    fn metrics_glyph_fits_for_all_icon_sizes() {
+        // Глиф 5×7 с масштабом должен помещаться в «клавишу» с отступом.
+        for size in [16, 20, 24, 32, 48] {
+            let (margin, radius, scale) = icon_metrics(size);
+            assert!(5 * scale <= size - 2 * margin, "глиф не влезает по ширине: {size}");
+            assert!(7 * scale <= size - 2 * margin, "глиф не влезает по высоте: {size}");
+            // Радиус скругления не должен выходить за половину клавиши.
+            assert!(2 * radius <= size - 2 * margin, "радиус слишком большой: {size}");
+        }
+    }
+
+    #[test]
+    fn corner_pixels_are_transparent_for_all_sizes() {
+        for size in [16, 20, 24, 32, 48] {
+            assert_eq!(icon_pixel(size, 0, 0, true), None, "угол должен быть прозрачным: {size}");
+            assert_eq!(icon_pixel(size, size - 1, size - 1, false), None, "угол должен быть прозрачным: {size}");
+        }
+    }
+
+    #[test]
+    fn glyph_top_left_is_white_for_all_sizes() {
+        for size in [16, 20, 24, 32, 48] {
+            let (_, _, scale) = icon_metrics(size);
+            let origin_x = (size - 5 * scale) / 2;
+            let origin_y = (size - 7 * scale) / 2;
+            assert_eq!(
+                icon_pixel(size, origin_x, origin_y, true),
+                Some(GLYPH_COLOR),
+                "верхняя левая точка растра F должна быть белой: {size}"
+            );
+        }
+    }
+
+    #[test]
+    fn supersampling_gives_partial_alpha_at_corners() {
+        // Пиксель (3, 3) при 32×32 лежит на дуге скругления: часть
+        // подвыборок внутри, часть снаружи → альфа строго промежуточная.
+        let pixel = icon_pixel(ICON_SIZE, 3, 3, true).expect("пиксель дуги должен быть виден");
+        assert!((1..255).contains(&pixel[3]), "ожидалась смешанная альфа: {}", pixel[3]);
+        // Пиксель (4, 4) уже целиком внутри дуги — альфа максимальная.
+        let inside = icon_pixel(ICON_SIZE, 4, 4, true).expect("пиксель дуги виден");
+        assert_eq!(inside[3], 255);
+        // Полностью внутри клавиши — альфа максимальная.
+        let center = icon_pixel(ICON_SIZE, 16, 20, true).expect("центр клавиши виден");
+        assert_eq!(center[3], 255);
+    }
+
+    #[test]
+    fn shade_factor_has_top_highlight_and_bottom_bevel() {
+        // 32×32: клавиша в строках 2..=29; блик — верхние 2 ряда, фаска — нижние 2.
+        assert!((cap_shade_factor(ICON_SIZE, 2.5) - 1.10).abs() < f32::EPSILON);
+        assert!((cap_shade_factor(ICON_SIZE, 28.5) - 0.82).abs() < f32::EPSILON);
+        assert!((cap_shade_factor(ICON_SIZE, 16.0) - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn icon_rgba_buffer_sizes_for_common_icon_sizes() {
+        for size in [16, 20, 24, 32, 48] {
+            let (width, height, rgba) = icon_rgba(size as u32);
+            assert_eq!((width, height), (size as u32, size as u32));
+            assert_eq!(rgba.len(), (size * size * 4) as usize);
+            // Есть хотя бы один непрозрачный пиксель — значок не пустой.
+            assert!(
+                rgba.chunks(4).any(|pixel| pixel[3] == 255),
+                "значок {size}×{size} пустой"
+            );
+        }
+    }
+
+    #[test]
+    fn tray_icon_size_is_positive() {
+        // Системная метрика должна давать размер значка трее (>= 16).
+        assert!(tray_icon_size() >= 16);
     }
 }

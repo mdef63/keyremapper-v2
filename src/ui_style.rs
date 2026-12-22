@@ -14,6 +14,11 @@ pub const SYMBOL_STRIP: Color32 = Color32::from_rgb(139, 92, 246);
 pub const DATETIME_STRIP: Color32 = Color32::from_rgb(34, 197, 94);
 /// Оранжевая полоса кейкапа «последовательность».
 pub const SEQUENCE_STRIP: Color32 = Color32::from_rgb(249, 115, 22);
+/// Бирюзовая полоса кейкапа «горячая клавиша» (#0891B2: ≥ 3:1
+/// и на светлой, и на тёмной поверхности — в отличие от #06B6D4).
+pub const HOTKEY_STRIP: Color32 = Color32::from_rgb(8, 145, 178);
+/// Розовая полоса кейкапа «запуск приложения» (#EC4899).
+pub const LAUNCH_STRIP: Color32 = Color32::from_rgb(236, 72, 153);
 
 /// Палитра и метрики стиля для конкретной темы.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -30,6 +35,8 @@ pub struct Tokens {
     pub warning: Color32,
     pub error: Color32,
     pub info: Color32,
+    /// Текст на `error`-заливке (опасные кнопки): ≥ 4.5:1.
+    pub on_error: Color32,
     /// Основной текст.
     pub text: Color32,
     /// Второстепенный текст (описания, подписи полей).
@@ -67,6 +74,8 @@ pub fn tokens(dark: bool) -> Tokens {
             warning: Color32::from_rgb(0xFB, 0xBF, 0x24),
             error: Color32::from_rgb(0xF8, 0x71, 0x71),
             info: Color32::from_rgb(0x60, 0xA5, 0xFA),
+            // Тёмный текст на светлой красной — 6.4:1.
+            on_error: Color32::from_rgb(0x11, 0x18, 0x27),
             text: Color32::from_rgb(0xE5, 0xE7, 0xEB),
             text_secondary: Color32::from_rgb(0xC3, 0xC8, 0xD0),
             text_muted: Color32::from_rgb(0x9A, 0xA1, 0xAC),
@@ -91,6 +100,8 @@ pub fn tokens(dark: bool) -> Tokens {
             warning: Color32::from_rgb(0xB4, 0x53, 0x09),
             error: Color32::from_rgb(0xB9, 0x1C, 0x1C),
             info: Color32::from_rgb(0x1D, 0x4E, 0xD8),
+            // Белый на тёмно-красном — 6.2:1.
+            on_error: Color32::WHITE,
             text: Color32::from_rgb(0x11, 0x18, 0x27),
             text_secondary: Color32::from_rgb(0x37, 0x41, 0x51),
             text_muted: Color32::from_rgb(0x4B, 0x55, 0x63),
@@ -226,7 +237,63 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
         ]
         .into();
     });
+    apply_dark_titlebar(dark);
 }
+
+/// Тёмный заголовок окна Windows 10/11 (DWM immersive dark mode).
+///
+/// Ищет окна текущего потока через `EnumThreadWindows` и включает
+/// атрибут `DWMWA_USE_IMMERSIVE_DARK_MODE` (номер 20 в новых сборках,
+/// 19 в ранних Win10). Вызывается из потока GUI, ошибки ДWM не критичны.
+#[cfg(windows)]
+fn apply_dark_titlebar(dark: bool) {
+    use std::cell::Cell;
+    use windows::Win32::Foundation::{BOOL, LPARAM};
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::EnumThreadWindows;
+
+    unsafe extern "system" fn enum_proc(hwnd: windows::Win32::Foundation::HWND, lparam: LPARAM) -> BOOL {
+        let dark_cell = &*(lparam.0 as *const Cell<bool>);
+        set_dark_titlebar(hwnd, dark_cell.get());
+        BOOL::from(true)
+    }
+
+    let dark_cell = Cell::new(dark);
+    // unsafe: указатель на Cell живёт до конца вызова EnumThreadWindows.
+    let _ = unsafe {
+        let thread_id = GetCurrentThreadId();
+        EnumThreadWindows(
+            thread_id,
+            Some(enum_proc),
+            LPARAM(&dark_cell as *const Cell<bool> as isize),
+        )
+    };
+}
+
+#[cfg(windows)]
+unsafe fn set_dark_titlebar(hwnd: windows::Win32::Foundation::HWND, dark: bool) {
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    };
+
+    let value = windows::Win32::Foundation::BOOL::from(dark);
+    let size = std::mem::size_of::<windows::Win32::Foundation::BOOL>() as u32;
+    // Сначала атрибут № 20, затем старый № 19 (ранние сборки Win10).
+    for attribute in [DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE(19)] {
+        let result = DwmSetWindowAttribute(
+            hwnd,
+            attribute,
+            &value as *const windows::Win32::Foundation::BOOL as *const std::ffi::c_void,
+            size,
+        );
+        if result.is_ok() {
+            break;
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_dark_titlebar(_dark: bool) {}
 
 /// Единый визуальный стиль окна: поверхности, границы, текст, состояния виджетов.
 pub fn styled_visuals(dark: bool) -> egui::Visuals {
@@ -246,6 +313,13 @@ pub fn styled_visuals(dark: bool) -> egui::Visuals {
     visuals.code_bg_color = t.surface_alt;
     visuals.window_rounding = egui::Rounding::same(10.0);
     visuals.menu_rounding = egui::Rounding::same(8.0);
+    // Мягкая тень у всех окон и модальных диалогов.
+    visuals.window_shadow = egui::epaint::Shadow {
+        offset: egui::vec2(0.0, 4.0),
+        blur: 12.0,
+        spread: 0.0,
+        color: Color32::from_black_alpha(89),
+    };
     visuals.hyperlink_color = t.accent_text;
     visuals.warn_fg_color = t.warning;
     visuals.error_fg_color = t.error;
@@ -444,19 +518,39 @@ pub fn action_strip_color(remapping: Option<&Remapping>) -> Color32 {
         Some(Remapping::SpecialChar { .. }) => SYMBOL_STRIP,
         Some(Remapping::DateTime { .. }) => DATETIME_STRIP,
         Some(Remapping::Sequence { .. }) => SEQUENCE_STRIP,
-        Some(Remapping::Hotkey { .. }) => ACCENT,
-        Some(Remapping::Launch { .. }) => ACCENT,
+        Some(Remapping::Hotkey { .. }) => HOTKEY_STRIP,
+        Some(Remapping::Launch { .. }) => LAUNCH_STRIP,
         None => Color32::TRANSPARENT,
     }
 }
 
-/// Кейкап в списке клавиш: скруглённая плашка «F5», цветная полоса
-/// по типу действия и бейдж описания справа.
+/// Микро-иконка типа действия (символы, которые есть в Segoe UI;
+/// эмодзи не используем — у egui 0.27 нет по glyph-фолбэка шрифтов).
+pub fn action_type_icon(remapping: Option<&Remapping>) -> &'static str {
+    match remapping {
+        Some(Remapping::Text { .. }) => "Aa",
+        Some(Remapping::SpecialChar { .. }) => "Ω",
+        Some(Remapping::DateTime { .. }) => "◷",
+        Some(Remapping::Sequence { .. }) => "»",
+        Some(Remapping::Hotkey { .. }) => "+",
+        Some(Remapping::Launch { .. }) => "▶",
+        None => "○",
+    }
+}
+
+/// Приглушённый цвет для отключённых клавиш и их полос.
+pub const DISABLED_STRIP: Color32 = Color32::from_rgb(0x9C, 0xA3, 0xAF);
+
+/// Кейкап в списке клавиш: скруглённая плашка «F5» с рамкой и фаской,
+/// цветная полоса по типу действия, бейдж описания справа и пилюля
+/// «выкл». `enabled` — включена ли клавиша в настройках; при
+/// `false` вся строка рисуется приглушёнными цветами.
 pub fn keycap(
     ui: &mut Ui,
     key: KeyId,
     remapping: Option<&Remapping>,
     selected: bool,
+    enabled: bool,
 ) -> Response {
     let dark = ui.visuals().dark_mode;
     let tokens = tokens(dark);
@@ -487,40 +581,70 @@ pub fn keycap(
     };
     ui.painter().rect(rect, 8.0, fill, stroke);
 
-    let strip = action_strip_color(remapping);
+    // Цветная полоса по типу действия; у отключённой клавиши — приглушённая.
+    let strip = if enabled {
+        action_strip_color(remapping)
+    } else {
+        DISABLED_STRIP
+    };
     if strip != Color32::TRANSPARENT {
         let strip_rect =
             egui::Rect::from_min_size(rect.min, egui::vec2(4.0, rect.height()));
         ui.painter().rect_filled(strip_rect, 2.0, strip);
     }
 
-    // Плашка «F5»: моноширинный шрифт по центру.
+    // Плашка «F5»: моноширинный шрифт, тонкая рамка и нижняя фаска —
+    // «тактильный» вид клавиши.
     let cap_rect = egui::Rect::from_center_size(
         egui::pos2(rect.left() + 32.0, rect.center().y),
         egui::vec2(44.0, 32.0),
     );
-    ui.painter()
-        .rect(cap_rect, 6.0, tokens.surface_alt, egui::Stroke::NONE);
+    let cap_fill = if enabled {
+        tokens.surface_alt
+    } else {
+        tokens.panel
+    };
+    ui.painter().rect(
+        cap_rect,
+        6.0,
+        cap_fill,
+        egui::Stroke::new(1.0_f32, tokens.border),
+    );
+    let bevel_rect = egui::Rect::from_min_size(
+        egui::pos2(cap_rect.left() + 5.0, cap_rect.bottom() - 4.0),
+        egui::vec2(cap_rect.width() - 10.0, 2.0),
+    );
+    ui.painter().rect_filled(
+        bevel_rect,
+        1.0,
+        Color32::from_rgba_unmultiplied(0, 0, 0, if dark { 90 } else { 35 }),
+    );
     ui.painter().text(
         cap_rect.center(),
         egui::Align2::CENTER_CENTER,
         format!("{key}"),
         egui::FontId::monospace(14.0),
-        tokens.text,
+        if enabled { tokens.text } else { tokens.text_muted },
     );
 
-    // Бейдж действия справа от плашки.
+    // Бейдж действия справа от плашки; при выключенной клавише — короче,
+    // чтобы не заезжать под пилюлю «выкл». Перед описанием — микро-иконка
+    // типа действия.
+    let badge_limit = if enabled { 18 } else { 10 };
     let badge = match remapping {
         Some(remapping) => {
-            let mut text = remapping_badge(remapping);
-            if text.chars().count() > 18 {
-                text = format!("{}…", text.chars().take(18).collect::<String>());
+            let mut text = format!("{} {}", action_type_icon(Some(remapping)), remapping_badge(remapping));
+            if text.chars().count() > badge_limit {
+                text = format!(
+                    "{}…",
+                    text.chars().take(badge_limit - 1).collect::<String>()
+                );
             }
             text
         }
         None => "не назначена".to_string(),
     };
-    let badge_color = if remapping.is_some() {
+    let badge_color = if enabled && remapping.is_some() {
         tokens.text_secondary
     } else {
         tokens.text_muted
@@ -533,10 +657,258 @@ pub fn keycap(
         badge_color,
     );
 
-    response.on_hover_text(match remapping {
+    // Пилюля «выкл» справа строки.
+    if !enabled {
+        let pill_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 24.0, rect.center().y),
+            egui::vec2(38.0, 16.0),
+        );
+        ui.painter().rect(
+            pill_rect,
+            8.0,
+            tokens.surface_hover,
+            egui::Stroke::new(1.0_f32, tokens.border),
+        );
+        ui.painter().text(
+            pill_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "выкл",
+            egui::FontId::proportional(11.0),
+            tokens.text_muted,
+        );
+    }
+
+    let tooltip = match remapping {
         Some(remapping) => remapping.describe(),
         None => format!("{key}: клавиша работает как обычно"),
-    })
+    };
+    if enabled {
+        response.on_hover_text(tooltip)
+    } else {
+        response.on_hover_text(format!("Клавиша отключена в настройках.\n{tooltip}"))
+    }
+}
+
+/// Строка дополнительной перенастройки в боковой панели: цветная полоса
+/// по типу действия, плашка с комбинацией клавиш, усечённый бейдж,
+/// подсветка выбора и кнопка [×] для удаления.
+///
+/// Возвращает (отклик строки, отклик кнопки удаления). Вызывающий код
+/// обязан обернуть вызов в `ui.push_id(index, …)`, чтобы идентификаторы
+/// кнопок удаления строк не совпадали.
+pub fn extra_keycap(
+    ui: &mut Ui,
+    combo: &str,
+    remapping: &Remapping,
+    selected: bool,
+) -> (Response, Response) {
+    let tokens = tokens(ui.visuals().dark_mode);
+    let width = ui.available_width().clamp(160.0, 240.0);
+    let (rect, response) =
+        ui.allocate_at_least(egui::vec2(width, 36.0), egui::Sense::click());
+
+    let fill = if selected {
+        tokens.selection_bg
+    } else if response.hovered() {
+        ui.visuals().widgets.hovered.bg_fill
+    } else {
+        Color32::TRANSPARENT
+    };
+    let stroke = if selected {
+        egui::Stroke::new(1.0_f32, ACCENT)
+    } else {
+        egui::Stroke::NONE
+    };
+    ui.painter().rect(rect, 8.0, fill, stroke);
+
+    let strip_rect =
+        egui::Rect::from_min_size(rect.min, egui::vec2(4.0, rect.height()));
+    ui.painter()
+        .rect_filled(strip_rect, 2.0, action_strip_color(Some(remapping)));
+
+    // Плашка с комбинацией: моноширинный шрифт по размеру текста.
+    let mut combo_text = combo.to_string();
+    if combo_text.chars().count() > 12 {
+        combo_text = format!("{}…", combo_text.chars().take(11).collect::<String>());
+    }
+    let combo_font = egui::FontId::monospace(11.0);
+    let galley = ui.fonts(|fonts| {
+        fonts.layout_no_wrap(combo_text.clone(), combo_font.clone(), tokens.text)
+    });
+    let plaque_width = galley.size().x + 10.0;
+    let plaque = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 8.0 + plaque_width / 2.0, rect.center().y),
+        egui::vec2(plaque_width, 22.0),
+    );
+    ui.painter().rect(
+        plaque,
+        5.0,
+        tokens.surface_alt,
+        egui::Stroke::new(1.0_f32, tokens.border),
+    );
+    ui.painter().text(
+        plaque.center(),
+        egui::Align2::CENTER_CENTER,
+        combo_text,
+        combo_font,
+        tokens.text,
+    );
+
+    // Бейдж действия — короткий, справа от плашки.
+    let full_badge = remapping_badge(remapping);
+    let mut badge: String = full_badge.chars().take(12).collect();
+    if full_badge.chars().count() > 12 {
+        badge.push('…');
+    }
+    ui.painter().text(
+        egui::pos2(plaque.right() + 8.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        badge,
+        egui::FontId::proportional(12.0),
+        tokens.text_secondary,
+    );
+
+    // Кнопка удаления [×] в конце строки.
+    let delete_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - 18.0, rect.center().y),
+        egui::vec2(24.0, 24.0),
+    );
+    let delete_id = ui.make_persistent_id("extra_delete");
+    let delete_response = ui.interact(delete_rect, delete_id, egui::Sense::click());
+    if delete_response.hovered() {
+        ui.painter().rect(
+            delete_rect,
+            6.0,
+            Color32::from_rgba_unmultiplied(
+                tokens.error.r(),
+                tokens.error.g(),
+                tokens.error.b(),
+                50,
+            ),
+            egui::Stroke::NONE,
+        );
+    }
+    ui.painter().text(
+        delete_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "×",
+        egui::FontId::proportional(15.0),
+        if delete_response.hovered() {
+            tokens.error
+        } else {
+            tokens.text_muted
+        },
+    );
+
+    (
+        response.on_hover_text(format!("{combo} · {full_badge}")),
+        delete_response.on_hover_text("Удалить сочетание"),
+    )
+}
+
+/// Вложенная карточка: альтернативный фон, скругление и тонкая рамка.
+pub fn subcard<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let tokens = tokens(ui.visuals().dark_mode);
+    egui::Frame::none()
+        .fill(tokens.surface_alt)
+        .rounding(egui::Rounding::same(10.0))
+        .inner_margin(egui::Margin::same(12.0))
+        .stroke(egui::Stroke::new(1.0_f32, tokens.border))
+        .show(ui, add)
+        .inner
+}
+
+/// Кнопка опасного действия: красная заливка с доступным контрастом.
+pub fn danger_button(ui: &mut Ui, text: &str) -> Response {
+    let tokens = tokens(ui.visuals().dark_mode);
+    let button = egui::Button::new(
+        egui::RichText::new(text)
+            .font(semibold(14.5))
+            .color(tokens.on_error),
+    )
+    .fill(tokens.error);
+    ui.add(button)
+}
+
+/// Мини-кейкап: моноширинная метка на плашке с рамкой (например, «Ctrl»).
+pub fn kbd_pill(ui: &mut Ui, text: &str) -> Response {
+    let tokens = tokens(ui.visuals().dark_mode);
+    let font = egui::FontId::monospace(12.0);
+    let galley = ui.fonts(|fonts| {
+        fonts.layout_no_wrap(text.to_string(), font.clone(), tokens.text)
+    });
+    let (rect, response) = ui.allocate_at_least(
+        egui::vec2(galley.size().x + 12.0, 22.0),
+        egui::Sense::hover(),
+    );
+    ui.painter().rect(
+        rect,
+        5.0,
+        tokens.surface_alt,
+        egui::Stroke::new(1.0_f32, tokens.control_border),
+    );
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, font, tokens.text);
+    response
+}
+
+/// Отображение комбинации клавиш мини-кейкапами: [Ctrl] + [Shift] + [F12].
+pub fn kbd_combo(ui: &mut Ui, parts: &[&str]) {
+    let muted = tokens(ui.visuals().dark_mode).text_muted;
+    ui.horizontal(|ui| {
+        for (index, part) in parts.iter().enumerate() {
+            if index > 0 {
+                ui.label(egui::RichText::new("+").color(muted));
+            }
+            kbd_pill(ui, part);
+        }
+    });
+}
+
+/// Заглушка пустого состояния: иконка, заголовок и подсказка —
+/// по центру рамки `surface_alt`.
+pub fn empty_state(ui: &mut Ui, icon: &str, title: &str, hint_text: &str) {
+    let tokens = tokens(ui.visuals().dark_mode);
+    egui::Frame::none()
+        .fill(tokens.surface_alt)
+        .rounding(egui::Rounding::same(10.0))
+        .inner_margin(egui::Margin::same(18.0))
+        .stroke(egui::Stroke::new(1.0_f32, tokens.border))
+        .show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(icon)
+                        .size(26.0)
+                        .color(tokens.text_muted),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(title)
+                        .font(semibold(15.0))
+                        .color(tokens.text),
+                );
+                ui.add_space(2.0);
+                ui.label(
+                    egui::RichText::new(hint_text)
+                        .size(12.5)
+                        .color(tokens.text_muted),
+                );
+                ui.add_space(4.0);
+            });
+        });
+}
+
+/// Чип быстрой вставки токена («+ %DATE%»): клик добавляет токен в текст.
+pub fn token_chip(ui: &mut Ui, token: &str) -> Response {
+    let tokens = tokens(ui.visuals().dark_mode);
+    let button = egui::Button::new(
+        egui::RichText::new(format!("+ {token}"))
+            .size(12.0)
+            .color(tokens.accent_text),
+    )
+    .fill(tokens.surface_alt)
+    .stroke(egui::Stroke::new(1.0_f32, tokens.control_border));
+    ui.add(button)
 }
 
 #[cfg(test)]
@@ -617,6 +989,8 @@ mod tests {
 
     #[test]
     fn action_strip_color_follows_remapping_type() {
+        use crate::config::{HotkeyKey, Modifier};
+
         let text = Remapping::Text { value: "x".to_string() };
         assert_eq!(action_strip_color(Some(&text)), ACCENT);
         let special = Remapping::SpecialChar { value: "₽".to_string(), label: None };
@@ -625,7 +999,78 @@ mod tests {
         assert_eq!(action_strip_color(Some(&datetime)), DATETIME_STRIP);
         let sequence = Remapping::Sequence { steps: vec![] };
         assert_eq!(action_strip_color(Some(&sequence)), SEQUENCE_STRIP);
+        let hotkey = Remapping::Hotkey { modifiers: vec![Modifier::Ctrl], key: HotkeyKey::F9 };
+        assert_eq!(action_strip_color(Some(&hotkey)), HOTKEY_STRIP);
+        let launch = Remapping::Launch { path: "a.exe".to_string(), args: None, working_dir: None };
+        assert_eq!(action_strip_color(Some(&launch)), LAUNCH_STRIP);
         assert_eq!(action_strip_color(None), Color32::TRANSPARENT);
+    }
+
+    #[test]
+    fn action_type_icons_are_non_empty_and_distinct() {
+        use crate::config::{HotkeyKey, Modifier};
+
+        let text = Remapping::Text { value: "x".to_string() };
+        let special = Remapping::SpecialChar { value: "₽".to_string(), label: None };
+        let datetime = Remapping::DateTime { format: "%Y".to_string() };
+        let sequence = Remapping::Sequence { steps: vec![] };
+        let hotkey = Remapping::Hotkey { modifiers: vec![Modifier::Ctrl], key: HotkeyKey::F9 };
+        let launch = Remapping::Launch { path: "a.exe".to_string(), args: None, working_dir: None };
+
+        let icons = [
+            action_type_icon(Some(&text)),
+            action_type_icon(Some(&special)),
+            action_type_icon(Some(&datetime)),
+            action_type_icon(Some(&sequence)),
+            action_type_icon(Some(&hotkey)),
+            action_type_icon(Some(&launch)),
+            action_type_icon(None),
+        ];
+        for icon in icons {
+            assert!(!icon.is_empty(), "иконка типа действия не должна быть пустой");
+        }
+        // Иконки шести типов действий различаются между собой.
+        for (index, icon) in icons[..6].iter().enumerate() {
+            for other in &icons[index + 1..6] {
+                assert_ne!(icon, other);
+            }
+        }
+    }
+
+    #[test]
+    fn new_action_strips_meet_wcag_on_surfaces() {
+        // Полосы новых типов (hotkey/launch) — графические элементы:
+        // не менее 3:1 на surface и surface_alt в обеих темах.
+        for &dark in &[false, true] {
+            let t = tokens(dark);
+            let theme = if dark { "тёмная" } else { "светлая" };
+            for (name, color) in [("hotkey", HOTKEY_STRIP), ("launch", LAUNCH_STRIP)] {
+                for (surface_name, surface) in [
+                    ("surface", t.surface),
+                    ("surface_alt", t.surface_alt),
+                ] {
+                    let c = contrast(color, surface);
+                    assert!(
+                        c >= 3.0,
+                        "{theme} тема: {name} на {surface_name} контраст {c:.2} < 3.0"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn on_error_is_readable_on_error_fill() {
+        // Текст опасных кнопок на красной заливке — не менее 4.5:1.
+        for &dark in &[false, true] {
+            let t = tokens(dark);
+            let theme = if dark { "тёмная" } else { "светлая" };
+            let c = contrast(t.on_error, t.error);
+            assert!(
+                c >= 4.5,
+                "{theme} тема: on_error на error контраст {c:.2} < 4.5"
+            );
+        }
     }
 
     #[test]
