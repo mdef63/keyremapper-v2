@@ -1334,7 +1334,10 @@ impl Config {
         }
     }
 
-    pub fn load_with_outcome(path: &Path) -> Result<LoadOutcome> {
+    /// Читает конфигурацию без побочных эффектов: файл не переименовывается,
+    /// `.bak` и каталоги не создаются. Классификация та же, что у
+    /// `load_with_outcome`, но `Corrupted` возвращается с `backup: None`.
+    pub fn inspect_file(path: &Path) -> Result<LoadOutcome> {
         let raw = match fs::read_to_string(path) {
             Ok(text) => text,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -1350,15 +1353,14 @@ impl Config {
         let text = strip_bom(&raw);
 
         if text.trim().is_empty() {
-            let backup = backup_corrupted_file(path);
             return Ok(LoadOutcome::Corrupted {
                 error: "файл пуст".to_string(),
-                backup,
+                backup: None,
             });
         }
 
-        // Файл будущей версии: отклоняем до десериализации и до бэкапа —
-        // неизвестные поля/варианты не должны приводить к «Corrupted» и .bak.
+        // Файл будущей версии: отклоняем до десериализации —
+        // неизвестные поля/варианты не должны приводить к «Corrupted».
         if let Some(error) = future_version_error(text) {
             return Ok(LoadOutcome::Invalid { error });
         }
@@ -1367,17 +1369,42 @@ impl Config {
             Ok(config) => match config.validate() {
                 Ok(()) => Ok(LoadOutcome::Loaded(config)),
                 // Валидный JSON, но конфиг не прошёл проверку: это не «повреждение» —
-                // бэкап не создаём и файл не трогаем.
+                // файл не трогаем.
                 Err(err) => Ok(LoadOutcome::Invalid { error: err.to_string() }),
             },
-            Err(err) => {
-                let backup = backup_corrupted_file(path);
-                Ok(LoadOutcome::Corrupted {
-                    error: err.to_string(),
-                    backup,
-                })
-            }
+            Err(err) => Ok(LoadOutcome::Corrupted {
+                error: err.to_string(),
+                backup: None,
+            }),
         }
+    }
+
+    pub fn load_with_outcome(path: &Path) -> Result<LoadOutcome> {
+        match Config::inspect_file(path)? {
+            // При обычном чтении повреждённый файл переименовывается в .bak;
+            // диагностика (`inspect_file`) этого не делает.
+            LoadOutcome::Corrupted { error, .. } => {
+                let backup = backup_corrupted_file(path);
+                Ok(LoadOutcome::Corrupted { error, backup })
+            }
+            other => Ok(other),
+        }
+    }
+
+    /// Количество резервных копий этого файла в `<каталог>/backups`
+    /// (`<stem>-ГГГГММДД-ЧЧММСС[_N].json`). Копии других stem не считаются;
+    /// если каталога нет или его не удалось прочитать — 0.
+    pub(crate) fn backup_count_for(path: &Path) -> usize {
+        let dir = backup_dir_for(path);
+        let Ok(entries) = fs::read_dir(dir) else {
+            return 0;
+        };
+        let stem = backup_stem(path);
+        entries
+            .filter_map(|e| e.ok())
+            .filter_map(|e| e.file_name().to_str().map(String::from))
+            .filter(|name| parse_backup_name(name, &stem).is_some())
+            .count()
     }
 
     /// Атомарная запись: резервная копия существующего файла в
@@ -2569,6 +2596,101 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".bak"))
             .collect();
         assert!(backups.is_empty(), "резервная копия не создаётся");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inspect_file_does_not_rename_corrupted() {
+        let dir = std::env::temp_dir().join(format!("kr-inspect-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // Битый JSON: Corrupted без .bak, исходный файл на месте.
+        let path = dir.join("config.json");
+        fs::write(&path, "{ это не JSON").unwrap();
+        match Config::inspect_file(&path).unwrap() {
+            LoadOutcome::Corrupted { error, backup } => {
+                assert!(!error.is_empty(), "{error}");
+                assert_eq!(backup, None, "inspect_file не создаёт .bak");
+            }
+            _ => panic!("ожидался Corrupted"),
+        }
+        assert!(path.exists(), "файл не переименован");
+
+        // Валидный v3 — Loaded; отсутствующий — Missing.
+        let valid = write_valid_v3(&dir.join("valid.json"));
+        match Config::inspect_file(&valid).unwrap() {
+            LoadOutcome::Loaded(config) => assert_eq!(config.version, CONFIG_VERSION),
+            _ => panic!("ожидался Loaded"),
+        }
+        match Config::inspect_file(&dir.join("absent.json")).unwrap() {
+            LoadOutcome::Missing => {}
+            _ => panic!("ожидался Missing"),
+        }
+
+        // Пустой файл — Corrupted без .bak.
+        let empty = dir.join("empty.json");
+        fs::write(&empty, "   ").unwrap();
+        match Config::inspect_file(&empty).unwrap() {
+            LoadOutcome::Corrupted { backup, .. } => assert_eq!(backup, None),
+            _ => panic!("ожидался Corrupted"),
+        }
+
+        // Будущая версия с неизвестным действием — Invalid без .bak.
+        let future = dir.join("future.json");
+        fs::write(
+            &future,
+            r#"{"version":4,"remappings":{"F1":{"type":"future_action"}}}"#,
+        )
+        .unwrap();
+        match Config::inspect_file(&future).unwrap() {
+            LoadOutcome::Invalid { error } => {
+                assert!(error.contains("неподдерживаемая версия"), "{error}");
+            }
+            _ => panic!("ожидался Invalid"),
+        }
+
+        // Никаких побочных эффектов: ни .bak, ни каталога backups.
+        let entries: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(!entries.iter().any(|n| n.ends_with(".bak")), "{entries:?}");
+        assert!(!entries.iter().any(|n| n == BACKUP_DIR_NAME), "{entries:?}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn write_valid_v3(path: &Path) -> PathBuf {
+        let mut config = Config::default();
+        config
+            .remappings
+            .insert(KeyId::F1, Remapping::Text { value: "т".to_string() });
+        fs::write(path, serde_json::to_string(&config).unwrap()).unwrap();
+        path.to_path_buf()
+    }
+
+    #[test]
+    fn backup_count_for_counts_only_matching_files() {
+        let dir = std::env::temp_dir().join(format!("kr-count-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let backups = dir.join(BACKUP_DIR_NAME);
+        fs::create_dir_all(&backups).unwrap();
+        fs::write(backups.join("config-20260101-120000.json"), "{}").unwrap();
+        fs::write(backups.join("config-20260101-120000_2.json"), "{}").unwrap();
+        // Другой stem и чужой файл не считаются.
+        fs::write(backups.join("config-game-20260101-120000.json"), "{}").unwrap();
+        fs::write(backups.join("readme.txt"), "").unwrap();
+
+        assert_eq!(Config::backup_count_for(&dir.join("config.json")), 2);
+        assert_eq!(Config::backup_count_for(&dir.join("config-game.json")), 1);
+
+        // Нет каталога backups — 0.
+        let empty_dir = dir.join("empty");
+        fs::create_dir_all(&empty_dir).unwrap();
+        assert_eq!(Config::backup_count_for(&empty_dir.join("config.json")), 0);
 
         let _ = fs::remove_dir_all(&dir);
     }

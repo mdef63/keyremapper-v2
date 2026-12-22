@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use crate::config::Config;
 
 pub mod configure;
+pub mod doctor;
 pub mod export;
 pub mod import;
 pub mod list_processes;

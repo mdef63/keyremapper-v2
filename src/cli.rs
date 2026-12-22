@@ -79,6 +79,15 @@ pub enum Command {
         #[arg(long, short, value_name = "FILE")]
         to: PathBuf,
     },
+    /// Диагностика: конфигурация, журнал, автозапуск
+    Doctor {
+        /// Путь к файлу конфигурации
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+        /// Имя профиля (config-<name>.json рядом с основным конфигом)
+        #[arg(long, value_name = "NAME")]
+        profile: Option<String>,
+    },
     /// Загрузить конфигурацию из файла
     Import {
         /// Файл с конфигурацией

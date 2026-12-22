@@ -1,0 +1,352 @@
+//! Диагностика: конфигурация, журнал и автозапуск — без побочных эффектов.
+//!
+//! Команда только читает: не переименовывает файлы, не создаёт `.bak`,
+//! каталоги и процессы. Чтение конфигурации — через `Config::inspect_file`.
+
+use std::path::Path;
+
+use anyhow::Result;
+
+use crate::{autostart, config, console};
+
+/// Входные данные отчёта: отделены от системы для тестируемости.
+pub(super) struct DoctorInput<'a> {
+    pub config_path: &'a Path,
+    pub log_path: &'a Path,
+    pub program_version: &'a str,
+    pub autostart: std::result::Result<bool, String>,
+}
+
+/// Строки отчёта и число найденных проблем.
+pub(super) fn build_report(input: &DoctorInput) -> (Vec<String>, usize) {
+    let mut lines = Vec::new();
+    let mut problems = 0usize;
+
+    lines.push("=== Диагностика KeyRemapper ===".to_string());
+    lines.push(format!("Версия программы: {}", input.program_version));
+    lines.push(format!(
+        "Конфигурация: {}",
+        input.config_path.display()
+    ));
+
+    match config::Config::inspect_file(input.config_path) {
+        Ok(config::LoadOutcome::Loaded(cfg)) => {
+            lines.push("  Состояние: OK".to_string());
+            lines.push(format!(
+                "  Версия схемы: {}",
+                version_line(&cfg, input.config_path)
+            ));
+            lines.push(format!("  Назначений F1–F12: {}", cfg.remappings.len()));
+            lines.push(format!(
+                "  Дополнительных сочетаний: {}",
+                cfg.extra_remappings.len()
+            ));
+            lines.push(format!("  Автозамен: {}", cfg.hotstrings.len()));
+            lines.push(format!(
+                "  Резервных копий: {} (хранится до {})",
+                config::Config::backup_count_for(input.config_path),
+                config::BACKUP_KEEP
+            ));
+        }
+        Ok(config::LoadOutcome::Missing) => {
+            lines.push(
+                "  Состояние: файл не найден (будет создана конфигурация по умолчанию)"
+                    .to_string(),
+            );
+        }
+        Ok(config::LoadOutcome::Invalid { error }) => {
+            lines.push(format!("  Состояние: ОШИБКА — файл не прошёл проверку: {error}"));
+            problems += 1;
+        }
+        Ok(config::LoadOutcome::Corrupted { error, .. }) => {
+            lines.push(format!("  Состояние: ОШИБКА — файл повреждён: {error}"));
+            problems += 1;
+        }
+        Err(err) => {
+            lines.push(format!("  Состояние: ОШИБКА — не удалось прочитать файл: {err:#}"));
+            problems += 1;
+        }
+    }
+
+    lines.push(format!("Журнал: {}", input.log_path.display()));
+    match std::fs::metadata(input.log_path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            lines.push("  Файл ещё не создан".to_string());
+        }
+        Err(err) => {
+            lines.push(format!("  Размер: не удалось определить: {err}"));
+        }
+        Ok(meta) => {
+            lines.push(format!(
+                "  Размер: {} из {}",
+                format_size(meta.len()),
+                format_size(crate::logging::MAX_LOG_SIZE)
+            ));
+        }
+    }
+
+    match &input.autostart {
+        Ok(true) => lines.push("Автозапуск: включён".to_string()),
+        Ok(false) => lines.push("Автозапуск: выключен".to_string()),
+        Err(err) => {
+            lines.push(format!("Автозапуск: не удалось проверить: {err}"));
+            problems += 1;
+        }
+    }
+
+    if problems == 0 {
+        lines.push("Итог: проблем не найдено.".to_string());
+    } else {
+        lines.push(format!("Итог: обнаружено проблем: {problems}."));
+    }
+
+    (lines, problems)
+}
+
+/// Строка «Версия схемы»: при миграции добавляется пометка о файле.
+fn version_line(config: &config::Config, path: &Path) -> String {
+    match raw_version(path) {
+        Some(raw) if raw < config.version as u64 => format!(
+            "{} (файл: {raw} → миграция в памяти, на диск попадёт при сохранении)",
+            config.version
+        ),
+        _ => format!("{}", config.version),
+    }
+}
+
+/// Сырая версия схемы из файла; ошибка чтения или отсутствие поля — `None`.
+fn raw_version(path: &Path) -> Option<u64> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let text = text.trim_start_matches('\u{FEFF}');
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()?
+        .get("version")
+        .and_then(serde_json::Value::as_u64)
+}
+
+/// Человекочитаемый размер файла: байты, килобайты или мегабайты
+/// (разделитель — точка).
+pub(super) fn format_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} Б")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} КБ", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} МБ", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+/// Печатает отчёт диагностики; `Ok(true)` — проблем не найдено.
+pub fn execute(config: Option<&Path>, profile: Option<&str>) -> Result<bool> {
+    let config_path = super::resolve_config_path(config, profile);
+    let log_path = config::default_log_path();
+    let autostart = autostart::is_registered().map_err(|e| format!("{e:#}"));
+
+    let input = DoctorInput {
+        config_path: &config_path,
+        log_path: &log_path,
+        program_version: env!("CARGO_PKG_VERSION"),
+        autostart,
+    };
+    let (lines, problems) = build_report(&input);
+    for line in &lines {
+        console::print_line(line);
+    }
+    Ok(problems == 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_size_formats_bytes_kb_mb() {
+        assert_eq!(format_size(0), "0 Б");
+        assert_eq!(format_size(1023), "1023 Б");
+        assert_eq!(format_size(1024), "1.0 КБ");
+        assert_eq!(format_size(2 * 1024 * 1024), "2.0 МБ");
+    }
+
+    /// Временный каталог с валидным конфигом v3 (1 назначение, 1 доп.
+    /// сочетание, 1 автозамена) и журналом из `log_len` байт.
+    fn temp_report_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("kr-doctor-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_v3_config(dir: &std::path::Path) -> std::path::PathBuf {
+        let mut cfg = config::Config::default();
+        cfg.remappings.insert(
+            config::KeyId::F1,
+            config::Remapping::Text {
+                value: "привет".to_string(),
+            },
+        );
+        cfg.extra_remappings.push(config::ExtraRemapping {
+            keys: "Ctrl+Alt+K".to_string(),
+            remapping: config::Remapping::Text {
+                value: "доп".to_string(),
+            },
+        });
+        cfg.hotstrings.push(config::Hotstring {
+            trigger: ";привет".to_string(),
+            value: "Здравствуйте!".to_string(),
+        });
+        let path = dir.join("config.json");
+        std::fs::write(&path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
+        path
+    }
+
+    fn write_log(dir: &std::path::Path, len: usize) -> std::path::PathBuf {
+        let path = dir.join("keyremapper.log");
+        std::fs::write(&path, vec![b'x'; len]).unwrap();
+        path
+    }
+
+    #[test]
+    fn report_valid_config_with_autostart() {
+        let dir = temp_report_dir("valid");
+        let config_path = write_v3_config(&dir);
+        let log_path = write_log(&dir, 100);
+
+        let input = DoctorInput {
+            config_path: &config_path,
+            log_path: &log_path,
+            program_version: "2.0.1",
+            autostart: Ok(true),
+        };
+        let (lines, problems) = build_report(&input);
+        let joined = lines.join("\n");
+
+        assert_eq!(problems, 0, "{joined}");
+        assert!(joined.contains("Состояние: OK"), "{joined}");
+        assert!(joined.contains("Версия схемы: 3"), "{joined}");
+        assert!(joined.contains("Назначений F1–F12: 1"), "{joined}");
+        assert!(joined.contains("Дополнительных сочетаний: 1"), "{joined}");
+        assert!(joined.contains("Автозамен: 1"), "{joined}");
+        assert!(joined.contains("Резервных копий: 0 (хранится до 10)"), "{joined}");
+        assert!(joined.contains("Размер: 100 Б из 2.0 МБ"), "{joined}");
+        assert!(joined.contains("Автозапуск: включён"), "{joined}");
+        assert!(joined.contains("Итог: проблем не найдено."), "{joined}");
+
+        // Команда ничего не меняет: новых .bak и backups рядом нет.
+        let entries: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(!entries.iter().any(|n| n.ends_with(".bak")), "{entries:?}");
+        assert!(!entries.iter().any(|n| n == "backups"), "{entries:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn report_shows_v2_migration_note() {
+        let dir = temp_report_dir("migrate");
+        let config_path = dir.join("config.json");
+        std::fs::write(
+            &config_path,
+            r#"{"version": 2, "remappings": {"F5": {"type": "text", "value": "привет"}}}"#,
+        )
+        .unwrap();
+        let log_path = dir.join("keyremapper.log");
+
+        let input = DoctorInput {
+            config_path: &config_path,
+            log_path: &log_path,
+            program_version: "2.0.1",
+            autostart: Ok(false),
+        };
+        let (lines, problems) = build_report(&input);
+        let joined = lines.join("\n");
+
+        assert_eq!(problems, 0, "{joined}");
+        assert!(joined.contains("Состояние: OK"), "{joined}");
+        assert!(
+            joined.contains("Версия схемы: 3 (файл: 2 → миграция в памяти, на диск попадёт при сохранении)"),
+            "{joined}"
+        );
+        assert!(joined.contains("Файл ещё не создан"), "{joined}");
+        assert!(joined.contains("Автозапуск: выключен"), "{joined}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn report_missing_invalid_corrupted_and_autostart_error() {
+        let dir = temp_report_dir("cases");
+        let log_path = dir.join("keyremapper.log");
+
+        // Нет файла — не проблема.
+        let missing = dir.join("absent.json");
+        let input = DoctorInput {
+            config_path: &missing,
+            log_path: &log_path,
+            program_version: "2.0.1",
+            autostart: Ok(false),
+        };
+        let (lines, problems) = build_report(&input);
+        let joined = lines.join("\n");
+        assert_eq!(problems, 0, "{joined}");
+        assert!(joined.contains("файл не найден"), "{joined}");
+        assert!(!joined.contains("Версия схемы"), "{joined}");
+
+        // Валидный JSON, но конфиг не прошёл проверку (пустой фильтр).
+        let invalid = dir.join("invalid.json");
+        std::fs::write(
+            &invalid,
+            r#"{"version": 3, "target_processes": [{"name": null, "path": null, "title_regex": null}]}"#,
+        )
+        .unwrap();
+        let input = DoctorInput {
+            config_path: &invalid,
+            log_path: &log_path,
+            program_version: "2.0.1",
+            autostart: Ok(false),
+        };
+        let (lines, problems) = build_report(&input);
+        let joined = lines.join("\n");
+        assert_eq!(problems, 1, "{joined}");
+        assert!(joined.contains("ОШИБКА — файл не прошёл проверку"), "{joined}");
+
+        // Битый JSON — повреждён, .bak не создаётся.
+        let corrupted = dir.join("corrupted.json");
+        std::fs::write(&corrupted, "{ это не JSON").unwrap();
+        let input = DoctorInput {
+            config_path: &corrupted,
+            log_path: &log_path,
+            program_version: "2.0.1",
+            autostart: Ok(false),
+        };
+        let (lines, problems) = build_report(&input);
+        let joined = lines.join("\n");
+        assert_eq!(problems, 1, "{joined}");
+        assert!(joined.contains("ОШИБКА — файл повреждён"), "{joined}");
+        assert!(corrupted.exists(), "исходный файл остаётся на месте");
+        let baks: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".bak"))
+            .collect();
+        assert!(baks.is_empty(), "doctor не создаёт .bak");
+
+        // Ошибка проверки автозапуска — проблема.
+        let config_path = write_v3_config(&dir);
+        let input = DoctorInput {
+            config_path: &config_path,
+            log_path: &log_path,
+            program_version: "2.0.1",
+            autostart: Err("нет доступа".to_string()),
+        };
+        let (lines, problems) = build_report(&input);
+        let joined = lines.join("\n");
+        assert_eq!(problems, 1, "{joined}");
+        assert!(joined.contains("Автозапуск: не удалось проверить: нет доступа"), "{joined}");
+        assert!(joined.contains("Итог: обнаружено проблем: 1."), "{joined}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
