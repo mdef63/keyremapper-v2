@@ -1,23 +1,45 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use log::LevelFilter;
 
-/// Максимальный размер журнала. При превышении файл усекается и запись
-/// начинается заново, чтобы он не рос бесконечно. Лимит проверяется и при
-/// старте, и при каждой записи (см. [`CappedLogWriter`]).
+/// Максимальный размер журнала. При превышении файл поворачивается: текущий
+/// журнал переименовывается в `<имя>.1` (предыдущая копия `.1` заменяется),
+/// запись продолжается в новый файл. Так история не теряется целиком, а суммарный
+/// объём остаётся ограниченным. Лимит проверяется и при старте, и при каждой
+/// записи (см. [`CappedLogWriter`]).
 /// Используется также в диагностике: `doctor` показывает лимит в отчёте.
 pub(crate) const MAX_LOG_SIZE: u64 = 2 * 1024 * 1024;
 
-/// Писатель журнала, обрезающий файл при достижении лимита размера.
+/// Путь повёрнутой копии журнала: `keyremapper.log` → `keyremapper.log.1`.
+fn rotated_path(path: &Path) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "keyremapper.log".to_string());
+    path.with_file_name(format!("{file_name}.1"))
+}
+
+/// Поворачивает журнал: прежняя копия `.1` заменяется, файл переименовывается.
+/// Вызывается при закрытом дескрипторе файла.
+fn rotate_log(path: &Path) -> io::Result<()> {
+    let rotated = rotated_path(path);
+    let _ = std::fs::remove_file(&rotated);
+    std::fs::rename(path, &rotated)?;
+    Ok(())
+}
+
+/// Писатель журнала, поворачивающий файл при достижении лимита размера.
 ///
 /// `env_logger` оборачивает писателя `Target::Pipe` в `Mutex`, поэтому вызовы
 /// [`Write::write`] сериализуются — внутреннее изменяемое состояние (`size`,
 /// дескриптор файла) не подвержено гонкам. Когда новая запись не помещается в
-/// лимит, файл пересоздаётся (усекается), и журнал пишется заново с этой записи.
+/// лимит, журнал поворачивается в `.1`, и запись продолжается в новом файле.
 struct CappedLogWriter {
-    file: File,
+    /// Дескриптор в `Option`: при повороте журнала файл закрывается
+    /// (перемещение поля из заимствования запрещено), затем открывается новый.
+    file: Option<File>,
     path: PathBuf,
     size: u64,
     max: u64,
@@ -28,20 +50,37 @@ impl CappedLogWriter {
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
         Ok(Self {
-            file,
+            file: Some(file),
             path,
             size,
             max,
         })
     }
 
-    /// Пересоздаёт файл с усечением, обнуляя счётчик байтов.
-    fn reset(&mut self) -> io::Result<()> {
-        self.file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&self.path)?;
+    /// Поворачивает журнал в `.1` и открывает новый файл, обнуляя счётчик.
+    /// Если переименовать не удалось (права, диск), файл усечается — лимит
+    /// всё равно должен соблюдаться.
+    fn rotate(&mut self) -> io::Result<()> {
+        // Закрытие дескриптора перед переименованием: на Windows rename
+        // требует, чтобы файл не был открыт без FILE_SHARE_DELETE.
+        self.file = None;
+        if rotate_log(&self.path).is_err() {
+            self.file = Some(
+                OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .open(&self.path)?,
+            );
+            self.size = 0;
+            return Ok(());
+        }
+        self.file = Some(
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.path)?,
+        );
         self.size = 0;
         Ok(())
     }
@@ -49,17 +88,24 @@ impl CappedLogWriter {
 
 impl Write for CappedLogWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        // Усекаем файл до записи, если лимит будет превышен.
+        // Поворачиваем журнал до записи, если лимит будет превышен.
         if self.size.saturating_add(buf.len() as u64) > self.max {
-            self.reset()?;
+            self.rotate()?;
         }
-        let written = self.file.write(buf)?;
+        let written = self
+            .file
+            .as_mut()
+            .expect("писатель журнала всегда открыт вне поворота")
+            .write(buf)?;
         self.size = self.size.saturating_add(written as u64);
         Ok(written)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
+        match self.file.as_mut() {
+            Some(file) => file.flush(),
+            None => Ok(()),
+        }
     }
 }
 
@@ -105,14 +151,15 @@ pub fn init() {
     }
 }
 
-/// Открывает писатель журнала, обрезая файл при старте, если он уже слишком
-/// большой. [`CappedLogWriter`] затем удерживает лимит и во время записи.
+/// Открывает писатель журнала, поворачивая файл при старте, если он уже
+/// слишком большой. [`CappedLogWriter`] затем удерживает лимит и во время
+/// записи.
 fn open_log_writer() -> Option<CappedLogWriter> {
     let path = crate::config::default_log_path();
 
     if let Ok(meta) = std::fs::metadata(&path) {
         if meta.len() > MAX_LOG_SIZE {
-            let _ = std::fs::remove_file(&path);
+            let _ = rotate_log(&path);
         }
     }
 
@@ -172,33 +219,53 @@ mod tests {
     }
 
     #[test]
-    fn capped_writer_truncates_on_overflow() {
+    fn capped_writer_rotates_on_overflow() {
         let path = unique_temp_path("overflow");
+        let rotated = rotated_path(&path);
         let max = 50;
         let mut writer = CappedLogWriter::new(path.clone(), max).unwrap();
         // Шесть записей по 10 байт: после пятой size==50, шестая (50+10>50)
-        // вызывает усечение и начинает заново — остаётся 10 байт.
+        // поворачивает журнал — старые 50 байт уходят в `.1`, в новом
+        // файле остаётся 10 байт шестой записи.
         for i in 0..6u8 {
             writer.write_all(&[b'a' + i; 10]).unwrap();
         }
         writer.flush().unwrap();
         let size = std::fs::metadata(&path).unwrap().len();
-        assert_eq!(size, 10, "файл должен быть обрезан до последнего блока");
+        assert_eq!(size, 10, "новый файл начинается с последней записи");
+        let rotated_content = std::fs::read(&rotated).unwrap();
+        assert_eq!(rotated_content.len(), 50, "прежний журнал сохранён в .1");
         let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&rotated);
+    }
+
+    #[test]
+    fn capped_writer_rotation_replaces_previous_copy() {
+        let path = unique_temp_path("rotation");
+        let rotated = rotated_path(&path);
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::write(&rotated, b"stale").unwrap();
+        rotate_log(&path).unwrap();
+        assert_eq!(std::fs::read(&rotated).unwrap(), b"old", "копия .1 заменяется");
+        assert!(!path.exists(), "исходный файл переименован");
+        let _ = std::fs::remove_file(&rotated);
     }
 
     #[test]
     fn capped_writer_respects_existing_size() {
-        // Файл уже почти заполнен — следующая запись усекает его.
+        // Файл уже почти заполнен — следующая запись поворачивает журнал.
         let path = unique_temp_path("prefilled");
+        let rotated = rotated_path(&path);
         std::fs::write(&path, vec![b'x'; 45]).unwrap();
         let mut writer = CappedLogWriter::new(path.clone(), 50).unwrap();
-        // size стартует с 45; запись 10 байт (45+10>50) вызывает усечение.
+        // size стартует с 45; запись 10 байт (45+10>50) вызывает поворот.
         writer.write_all(&[b'y'; 10]).unwrap();
         writer.flush().unwrap();
         let content = std::fs::read(&path).unwrap();
         assert_eq!(content.len(), 10);
         assert!(content.iter().all(|&b| b == b'y'));
+        assert_eq!(std::fs::read(&rotated).unwrap().len(), 45);
         let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&rotated);
     }
 }

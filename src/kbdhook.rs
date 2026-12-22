@@ -16,15 +16,21 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::sync::mpsc;
+use std::time::Instant;
 
 use anyhow::{Context, Result};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, WAIT_TIMEOUT, WPARAM,
+};
+use windows::Win32::System::Threading::CreateEventW;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HHOOK, KBDLLHOOKSTRUCT, MSG, SetWindowsHookExW,
-    TranslateMessage, HC_ACTION, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN,
+    CallNextHookEx, DispatchMessageW, HHOOK, KBDLLHOOKSTRUCT, MSG, MsgWaitForMultipleObjects,
+    PeekMessageW, PM_REMOVE, QUEUE_STATUS_FLAGS, SetWindowsHookExW, TranslateMessage,
+    UnhookWindowsHookEx, HC_ACTION, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
     WM_SYSKEYUP,
 };
+use windows::core::PCWSTR;
 
 use crate::hook::{HookEvent, PressedKeys, RawDecision, RawKeyDown};
 use crate::hotkey::HotkeySpec;
@@ -36,6 +42,18 @@ const KEY_DOWN_BIT: u16 = 0x8000;
 /// Их не обрабатываем: иначе вставка результата автозамены сама
 /// запускала бы автозамену и портила буфер.
 const LLKHF_INJECTED: u32 = 0x10;
+
+/// Callback' хука дольше этого времени — предупреждаем: система снимает
+/// «тормозящий» low-level hook (LowLevelHooksTimeout), и перехват молча
+/// перестаёт работать.
+const SLOW_CALLBACK_MS: u128 = 150;
+
+/// Интервал плановой пераустановки hook: если система уже сняла его,
+/// перехват восстанавливается на следующей проверке.
+const HOOK_REFRESH_INTERVAL_MS: u32 = 60_000;
+
+/// О медленном callback'е предупреждаем один раз, чтобы журнал не засорялся.
+static SLOW_CALLBACK_WARNED: AtomicBool = AtomicBool::new(false);
 
 /// Состояние хука. Колбэк не может захватывать переменные, поэтому указатель
 /// хранится в статике и устанавливается до установки хука.
@@ -117,12 +135,19 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
                 return LRESULT(1);
             }
             let now_enabled = context.enabled.fetch_xor(true, Ordering::AcqRel);
-            if now_enabled {
-                log::info!("перехват клавиш выключен");
-            } else {
-                log::info!("перехват клавиш включён");
+            // Новое значение — противоположное предыдущему. Журнал и значок
+            // трея обновляет рабочий поток: запись на диск и перерисовка
+            // GDI в callback'е могли затянуть обработку до снятия hook'а
+            // системой (LowLevelHooksTimeout).
+            if context
+                .sender
+                .send(HookEvent::Toggled {
+                    enabled: !now_enabled,
+                })
+                .is_err()
+            {
+                log::error!("рабочий поток обработки завершился, перехват остановлен");
             }
-            crate::tray::update_after_toggle();
             return LRESULT(1);
         }
     }
@@ -149,7 +174,17 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
         scan: info.scanCode,
         repeat,
     };
-    match (context.handler)(raw) {
+    // Замедление обработчика — ранний признак того, что система скоро
+    // снимет hook по LowLevelHooksTimeout.
+    let started = Instant::now();
+    let decision = (context.handler)(raw);
+    let elapsed_ms = started.elapsed().as_millis();
+    if elapsed_ms >= SLOW_CALLBACK_MS && !SLOW_CALLBACK_WARNED.swap(true, Ordering::AcqRel) {
+        log::warn!(
+            "обработчик нажатия занял {elapsed_ms} мс — тормозящий hook система может снять автоматически (LowLevelHooksTimeout); перехват восстановится плановой пераустановкой"
+        );
+    }
+    match decision {
         RawDecision::Pass => pass(),
         RawDecision::Key(key) => {
             // Нажатое обработано: подавляем его, чтобы активное окно не сработало
@@ -188,6 +223,37 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
                 log::error!("рабочий поток обработки завершился, перехват остановлен");
             }
             LRESULT(1)
+        }
+    }
+}
+
+/// Плановая пераустановка hook'а.
+///
+/// Если система молча сняла «тормозящий» low-level hook
+/// (LowLevelHooksTimeout), перехват до этой проверки не восстанавливался.
+/// Вызывается из потока message loop'а — hook работает только в контексте
+/// установившего его потока. Снятый системой hook отцепляется безвредно.
+fn refresh_hook() {
+    unsafe {
+        let old = HHOOK(HOOK_HANDLE.load(Ordering::Acquire));
+        if !old.0.is_null() {
+            let _ = UnhookWindowsHookEx(old);
+        }
+        match SetWindowsHookExW(
+            WH_KEYBOARD_LL,
+            Some(keyboard_hook),
+            HINSTANCE::default(),
+            0,
+        ) {
+            Ok(hook) => {
+                HOOK_HANDLE.store(hook.0, Ordering::Release);
+                log::debug!("hook перехвата переустановлен (плановая проверка)");
+            }
+            Err(err) => {
+                // Hook не установлен до следующей проверки: ошибки видны
+                // по отсутствию реакции клавиш и по этой записи.
+                log::error!("не удалось переустановить hook перехвата клавиш: {err}");
+            }
         }
     }
 }
@@ -237,14 +303,38 @@ pub fn run(
         HOOK_HANDLE.store(hook.0, Ordering::Release);
 
         // Low-level hook вызывается в контексте установившего его потока,
-        // поэтому этот поток обязан качать сообщения.
-        // 0 — WM_QUIT, -1 — ошибка; в обоих случаях выходим, иначе цикл
-        // на ошибке крутился бы бесконечно.
+        // поэтому этот поток обязан качать сообщения. Цикл — PeekMessage
+        // плюс ожидание с таймаутом: таймаут служит плановой проверкой
+        // hook'а (см. [`refresh_hook`]).
+        let wakeup = CreateEventW(None, false, false, PCWSTR::null())
+            .context("не удалось создать событие цикла проверки hook'а")?;
         let mut message = MSG::default();
-        while GetMessageW(&mut message, HWND::default(), 0, 0).0 > 0 {
-            let _ = TranslateMessage(&message);
-            DispatchMessageW(&message);
+        loop {
+            let mut quit = false;
+            while PeekMessageW(&mut message, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                if message.message == WM_QUIT {
+                    quit = true;
+                    break;
+                }
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+            if quit {
+                break;
+            }
+            let wait = MsgWaitForMultipleObjects(
+                Some(&[wakeup]),
+                false,
+                HOOK_REFRESH_INTERVAL_MS,
+                QUEUE_STATUS_FLAGS(0),
+            );
+            if wait == WAIT_TIMEOUT {
+                refresh_hook();
+            }
+            // WAIT_OBJECT_0 (пришло сообщение) и прочие результаты —
+            // просто продолжаем цикл: сообщения разбираются сверху.
         }
+        let _ = CloseHandle(wakeup);
 
         crate::tray::uninstall();
     }

@@ -78,6 +78,9 @@ pub enum HookEvent {
         text: String,
         send_enter: bool,
     },
+    /// Перехват переключён горячей клавишей: журнал и значок трея
+    /// обновляются рабочим потоком, а не callback'ом хука.
+    Toggled { enabled: bool },
 }
 
 /// Сопоставляет виртуальный код клавиши с [`KeyId`].
@@ -1005,6 +1008,17 @@ fn spawn_worker(
                     send_enter,
                 } => {
                     handle_hotstring(backspaces, &text, send_enter, &shared, &mut injector);
+                }
+                HookEvent::Toggled { enabled } => {
+                    // Запись в журнал и перерисовка значка — вне callback'а
+                    // хука: дисковый ввод-вывод и GDI могут затянуть обработку.
+                    if enabled {
+                        log::info!("перехват клавиш включён");
+                    } else {
+                        log::info!("перехват клавиш выключен");
+                    }
+                    #[cfg(windows)]
+                    crate::tray::update_after_toggle();
                 }
             }
         }

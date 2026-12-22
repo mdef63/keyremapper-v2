@@ -14,7 +14,10 @@ use windows_core::PWSTR;
 use super::{ForegroundInfo, ForegroundProvider, ProcessEntry, collect_running_processes};
 
 const TITLE_BUFFER: usize = 512;
-const PATH_BUFFER: usize = 1024;
+/// Запас на длинные пути: при буфере в 1024 символов `QueryFullProcessImageNameW`
+/// отказывал для процессов с очень длинным путём, и фильтр по пути молча
+/// не срабатывал.
+const PATH_BUFFER: usize = 4096;
 
 pub struct WindowsProvider;
 
@@ -54,7 +57,10 @@ fn window_title(hwnd: HWND) -> Option<String> {
         if length <= 0 {
             return None;
         }
-        let text = String::from_utf16_lossy(&buffer[..length as usize]);
+        // Если заголовок длиннее буфера, GetWindowTextW возвращает полное
+        // число символов — режем по размеру буфера, иначе выход за границы.
+        let length = (length as usize).min(buffer.len());
+        let text = String::from_utf16_lossy(&buffer[..length]);
         if text.trim().is_empty() {
             None
         } else {

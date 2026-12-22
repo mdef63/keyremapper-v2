@@ -1,7 +1,49 @@
+use std::sync::Mutex;
+
 use regex::Regex;
 
 use crate::config::TargetProcess;
 use crate::process_info::ForegroundInfo;
+
+/// Кэш скомпилированных `title_regex` по строке шаблона.
+///
+/// [`filter_matches`] вызывается на каждое нажатие клавиши, поэтому
+/// компиляция regex заново каждый раз неоправданна. В кэше хранятся и
+/// результаты, и ошибки (`None`): неверный шаблон не перекомпилируется,
+/// а предупреждение пишется один раз на шаблон. Шаблонов в конфиге мало,
+/// линейного перебора достаточно.
+static TITLE_REGEX_CACHE: Mutex<Vec<(String, Option<Regex>)>> = Mutex::new(Vec::new());
+
+/// Результат проверки заголовка окна по шаблону.
+enum TitleRegexOutcome {
+    /// Шаблон компилен: совпал ли заголовок.
+    Matches(bool),
+    /// Шаблон не компилируется.
+    Invalid,
+}
+
+fn title_regex_outcome(pattern: &str, title: &str) -> TitleRegexOutcome {
+    let mut cache = TITLE_REGEX_CACHE
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    if let Some((_, compiled)) = cache.iter().find(|(cached, _)| cached == pattern) {
+        return match compiled {
+            Some(regex) => TitleRegexOutcome::Matches(regex.is_match(title)),
+            None => TitleRegexOutcome::Invalid,
+        };
+    }
+    match Regex::new(pattern) {
+        Ok(regex) => {
+            let matched = regex.is_match(title);
+            cache.push((pattern.to_string(), Some(regex)));
+            TitleRegexOutcome::Matches(matched)
+        }
+        Err(_) => {
+            cache.push((pattern.to_string(), None));
+            TitleRegexOutcome::Invalid
+        }
+    }
+}
 
 /// Приводит путь к сравниваемому виду: нижний регистр, обратные косые черты,
 /// без лишних разделителей и завершающего разделителя.
@@ -74,14 +116,13 @@ pub fn filter_matches(filter: &TargetProcess, foreground: &ForegroundInfo) -> bo
             log::debug!("фильтр по заголовку: заголовок окна недоступен");
             return false;
         };
-        match Regex::new(pattern) {
-            Ok(regex) => {
-                if !regex.is_match(title) {
-                    return false;
-                }
-            }
-            Err(err) => {
-                log::warn!("неверное title_regex {pattern:?}: {err}");
+        match title_regex_outcome(pattern, title) {
+            TitleRegexOutcome::Matches(true) => {}
+            TitleRegexOutcome::Matches(false) => return false,
+            TitleRegexOutcome::Invalid => {
+                // Причина компиляции уже известна из валидации при загрузке
+                // конфига; предупреждаем один раз на шаблон.
+                log::warn!("неверное title_regex {pattern:?}");
                 return false;
             }
         }
@@ -202,6 +243,29 @@ mod tests {
             title_regex: Some("([unclosed".to_string()),
         };
         assert!(!filter_matches(&filter, &foreground()));
+    }
+
+    #[test]
+    fn regex_cache_gives_consistent_results() {
+        let filter = TargetProcess {
+            name: None,
+            path: None,
+            title_regex: Some("Блокнот".to_string()),
+        };
+        // Повторные вызовы: первый компилирует, остальные берут из кэша.
+        assert!(filter_matches(&filter, &foreground()));
+        assert!(filter_matches(&filter, &foreground()));
+        let mut mismatched = foreground();
+        mismatched.title = Some("Другое окно".to_string());
+        assert!(!filter_matches(&filter, &mismatched));
+
+        let invalid = TargetProcess {
+            name: None,
+            path: None,
+            title_regex: Some("([unclosed".to_string()),
+        };
+        assert!(!filter_matches(&invalid, &foreground()));
+        assert!(!filter_matches(&invalid, &foreground()));
     }
 
     #[test]
