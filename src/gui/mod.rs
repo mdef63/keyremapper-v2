@@ -51,16 +51,6 @@ impl Tab {
         }
     }
 
-    fn icon(&self) -> &'static str {
-        match self {
-            Tab::Key => "⌨",
-            Tab::Hotstrings => "⇄",
-            Tab::Processes => "▦",
-            Tab::Settings => "⚙",
-            Tab::Check => "▶",
-            Tab::Log => "≡",
-        }
-    }
 }
 
 /// Что выбрано в списке слева: клавиша F1–F12 или строка extra_remappings.
@@ -147,7 +137,7 @@ fn tab_count(config: &Config, tab: Tab) -> Option<usize> {
     }
 }
 
-/// Кнопка вкладки навигации: иконка, заголовок и пилюля счётчика.
+/// Кнопка вкладки навигации: заголовок и пилюля счётчика.
 /// Активная подчёркнута акцентной полосой 2.5 px снизу; наведение
 /// подсвечивает фон.
 fn draw_tab_button(
@@ -157,8 +147,8 @@ fn draw_tab_button(
     count: Option<usize>,
 ) -> egui::Response {
     let t = tokens(ui.visuals().dark_mode);
-    let text = format!("{} {}", tab.icon(), tab.title());
-    let font = egui::FontId::proportional(14.0);
+    let text = tab.title().to_string();
+    let font = egui::FontId::proportional(13.5);
     let galley = ui.fonts(|f| f.layout_no_wrap(text.clone(), font.clone(), t.text));
 
     // Ширина пилюли счётчика: «0»-метки не бывает, но на всякий случай.
@@ -177,7 +167,7 @@ fn draw_tab_button(
         None => 0.0,
     };
     let extra = if pill_width > 0.0 { pill_width + 6.0 } else { 0.0 };
-    let width = galley.size().x + 24.0 + extra;
+    let width = galley.size().x + 20.0 + extra;
     let (rect, response) = ui.allocate_at_least(egui::vec2(width, 32.0), egui::Sense::click());
 
     if active {
@@ -212,7 +202,7 @@ fn draw_tab_button(
     }
 
     ui.painter().text(
-        egui::pos2(rect.left() + 12.0, rect.center().y),
+        egui::pos2(rect.left() + 10.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         text,
         font,
@@ -221,7 +211,7 @@ fn draw_tab_button(
 
     if let Some(pill_text) = pill_text {
         let pill_rect = egui::Rect::from_center_size(
-            egui::pos2(rect.right() - 10.0 - pill_width / 2.0, rect.center().y),
+            egui::pos2(rect.right() - 8.0 - pill_width / 2.0, rect.center().y),
             egui::vec2(pill_width, 16.0),
         );
         ui.painter().rect(
@@ -1244,128 +1234,195 @@ impl eframe::App for GuiApp {
         egui::TopBottomPanel::top("top_panel").show(ctx, |ui| {
             let dirty = self.state.is_dirty();
             let interception_running = crate::single_instance::is_running();
-            // Ряд 1: профиль и операции с файлом слева, сохранение справа.
-            ui.horizontal(|ui| {
-                let t = tokens(self.dark);
-                ui.label(egui::RichText::new("Профиль:").color(t.text_secondary));
-                let profiles = Config::list_profiles_near(&self.config_path);
-                let mut profile_label = self
-                    .current_profile
-                    .clone()
-                    .unwrap_or_else(|| "Основной".to_string());
-                let mut picked: Option<Option<String>> = None;
+            let t = tokens(self.dark);
+            let narrow = ui.available_width() < 600.0;
+            let profiles = Config::list_profiles_near(&self.config_path);
+            let mut profile_label = self
+                .current_profile
+                .clone()
+                .unwrap_or_else(|| "Основной".to_string());
+            let mut picked: Option<Option<String>> = None;
+            let mut new_profile = false;
+            let mut save_as = false;
+            let mut import_now = false;
+            let mut export_now = false;
+            let mut save_now = false;
+            let mut launch_now = false;
+
+            // Левая часть шапки: выбор профиля и компактное меню файла.
+            let draw_profile_group = |ui: &mut egui::Ui,
+                                      profile_label: &mut String,
+                                      picked: &mut Option<Option<String>>,
+                                      new_profile: &mut bool,
+                                      save_as: &mut bool,
+                                      import_now: &mut bool,
+                                      export_now: &mut bool| {
+                ui.label(egui::RichText::new("Профиль").color(t.text_secondary));
                 egui::ComboBox::from_id_source("profile")
                     .width(150.0)
                     .selected_text(profile_label.clone())
                     .show_ui(ui, |ui| {
                         if ui
-                            .selectable_value(&mut profile_label, "Основной".to_string(), "Основной")
+                            .selectable_value(profile_label, "Основной".to_string(), "Основной")
                             .changed()
                         {
-                            picked = Some(None);
+                            *picked = Some(None);
                         }
                         for name in &profiles {
                             if ui
-                                .selectable_value(&mut profile_label, name.clone(), name.clone())
+                                .selectable_value(profile_label, name.clone(), name.clone())
                                 .changed()
                             {
-                                picked = Some(Some(name.clone()));
+                                *picked = Some(Some(name.clone()));
                             }
                         }
                     });
-                if let Some(pick) = picked {
-                    self.switch_profile(pick);
+                if ui
+                    .button("+ Новый…")
+                    .on_hover_text("Создать новый профиль")
+                    .clicked()
+                {
+                    *new_profile = true;
                 }
-                if ui.button("+ Новый…").on_hover_text("Создать новый профиль").clicked() {
-                    if self.state.is_dirty() {
-                        self.state.set_status((
-                            false,
-                            "Сохраните изменения перед созданием профиля".to_string(),
-                        ));
-                    } else {
-                        self.profile_dialog = Some(String::new());
-                        self.profile_dialog_save_as = false;
+                ui.menu_button("Файл…", |ui| {
+                    if ui.button("Сохранить как профиль…").clicked() {
+                        *save_as = true;
+                        ui.close_menu();
                     }
-                }
-                if ui
-                    .button("Сохранить как…")
-                    .on_hover_text("Сохранить текущую конфигурацию в профиль")
-                    .clicked()
-                {
-                    self.profile_dialog = Some(String::new());
-                    self.profile_dialog_save_as = true;
-                }
-                if ui
-                    .button("Импорт…")
-                    .on_hover_text("Заменить конфигурацию из файла")
-                    .clicked()
-                {
-                    self.import_from_dialog();
-                }
-                if ui
-                    .button("Экспорт…")
-                    .on_hover_text("Выгрузить конфигурацию в файл")
-                    .clicked()
-                {
-                    self.export_current();
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // RTL: первым добавленным уходит вправо — главная кнопка.
-                    if interception_running {
-                        // Компактная пилюля: второй экземпляр не стартует
-                        // (защита от двух экземпляров), а сохранение
-                        // применится к работающему перехвату.
-                        egui::Frame::none()
-                            .fill(t.surface_alt)
-                            .rounding(egui::Rounding::same(999.0))
-                            .inner_margin(egui::Margin::symmetric(10.0, 4.0))
-                            .stroke(egui::Stroke::new(1.0_f32, t.border))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.colored_label(t.success, "●");
-                                    ui.label(
-                                        egui::RichText::new("Перехват активен")
-                                            .size(12.5)
-                                            .color(t.text_secondary),
-                                    );
-                                });
+                    ui.separator();
+                    if ui.button("Импорт…").clicked() {
+                        *import_now = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Экспорт…").clicked() {
+                        *export_now = true;
+                        ui.close_menu();
+                    }
+                })
+                .response
+                .on_hover_text("Профили, импорт и экспорт конфигурации");
+            };
+
+            // Правая часть: сохранение и запуск перехвата.
+            let draw_actions = |ui: &mut egui::Ui, save_now: &mut bool, launch_now: &mut bool| {
+                // RTL: первым добавленным уходит вправо — главная кнопка.
+                if interception_running {
+                    egui::Frame::none()
+                        .fill(t.surface_alt)
+                        .rounding(egui::Rounding::same(999.0))
+                        .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+                        .stroke(egui::Stroke::new(1.0_f32, t.border))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.colored_label(t.success, "●");
+                                ui.label(
+                                    egui::RichText::new("Перехват активен")
+                                        .size(12.5)
+                                        .color(t.text_secondary),
+                                );
                             });
-                    } else {
-                        let launch = primary_button(ui, "▶ Сохранить и запустить");
-                        let launch = launch.on_hover_text(
-                            "Сохранить конфигурацию и запустить перехват",
-                        );
-                        if launch.clicked() {
-                            let path = self.active_path();
-                            let profile = self.current_profile.clone();
-                            self.state.save(&path);
-                            if self.state.status.as_ref().is_some_and(|(ok, _)| *ok) {
-                                // Разрешаем закрытие только после успешного
-                                // сохранения; при ошибке окно остаётся, а [X]
-                                // по-прежнему спрашивает подтверждение.
-                                self.allow_close = true;
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                                if let Err(err) = spawn_interception(&path, profile.as_deref()) {
-                                    self.state.set_status((false, format!("Ошибка запуска: {err:#}")));
-                                }
-                            }
-                        }
-                    }
-                    let save_label = if dirty { "Сохранить •" } else { "Сохранить" };
-                    if ui
-                        .button(save_label)
-                        .on_hover_text("Сохранить конфигурацию (Ctrl+S)")
-                        .clicked()
-                    {
-                        let path = self.active_path();
-                        self.state.save(&path);
-                    }
+                        });
+                } else if primary_button(ui, "▶ Запустить")
+                    .on_hover_text("Сохранить конфигурацию и запустить перехват")
+                    .clicked()
+                {
+                    *launch_now = true;
+                }
+                let save_label = if dirty { "Сохранить •" } else { "Сохранить" };
+                if ui
+                    .button(save_label)
+                    .on_hover_text("Сохранить конфигурацию (Ctrl+S)")
+                    .clicked()
+                {
+                    *save_now = true;
+                }
+            };
+
+            if narrow {
+                // Узкое окно/крупный масштаб: две строки, чтобы кнопки не наезжали.
+                ui.horizontal(|ui| {
+                    draw_profile_group(
+                        ui,
+                        &mut profile_label,
+                        &mut picked,
+                        &mut new_profile,
+                        &mut save_as,
+                        &mut import_now,
+                        &mut export_now,
+                    );
                 });
-            });
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        draw_actions(ui, &mut save_now, &mut launch_now);
+                    });
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    draw_profile_group(
+                        ui,
+                        &mut profile_label,
+                        &mut picked,
+                        &mut new_profile,
+                        &mut save_as,
+                        &mut import_now,
+                        &mut export_now,
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        draw_actions(ui, &mut save_now, &mut launch_now);
+                    });
+                });
+            }
+
+            if let Some(pick) = picked {
+                self.switch_profile(pick);
+            }
+            if new_profile {
+                if self.state.is_dirty() {
+                    self.state.set_status((
+                        false,
+                        "Сохраните изменения перед созданием профиля".to_string(),
+                    ));
+                } else {
+                    self.profile_dialog = Some(String::new());
+                    self.profile_dialog_save_as = false;
+                }
+            }
+            if save_as {
+                self.profile_dialog = Some(String::new());
+                self.profile_dialog_save_as = true;
+            }
+            if import_now {
+                self.import_from_dialog();
+            }
+            if export_now {
+                self.export_current();
+            }
+            if save_now {
+                let path = self.active_path();
+                self.state.save(&path);
+            }
+            if launch_now {
+                let path = self.active_path();
+                let profile = self.current_profile.clone();
+                self.state.save(&path);
+                if self.state.status.as_ref().is_some_and(|(ok, _)| *ok) {
+                    // Разрешаем закрытие только после успешного сохранения;
+                    // при ошибке окно остаётся, а [X] спрашивает подтверждение.
+                    self.allow_close = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    if let Err(err) = spawn_interception(&path, profile.as_deref()) {
+                        self.state
+                            .set_status((false, format!("Ошибка запуска: {err:#}")));
+                    }
+                }
+            }
+
             ui.add_space(2.0);
             ui.separator();
-            // Ряд 2: навигация по вкладкам с живыми счётчиками.
-            ui.horizontal(|ui| {
+            ui.add_space(2.0);
+            // Навигация по вкладкам: переносится на вторую строку при нехватке ширины.
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
                 for tab in Tab::ALL {
                     let count = tab_count(&self.state.config, tab);
                     if draw_tab_button(ui, tab, self.active_tab == tab, count).clicked() {
@@ -1389,14 +1446,14 @@ impl eframe::App for GuiApp {
                 }
                 let undo = ui.add_enabled(
                     !self.state.history.is_empty(),
-                    egui::Button::new(egui::RichText::new("↶").size(14.0)),
+                    egui::Button::new(egui::RichText::new("Отменить").size(12.0)),
                 );
                 if undo.on_hover_text("Отменить (Ctrl+Z)").clicked() {
                     self.state.undo();
                 }
                 let redo = ui.add_enabled(
                     !self.state.redo.is_empty(),
-                    egui::Button::new(egui::RichText::new("↷").size(14.0)),
+                    egui::Button::new(egui::RichText::new("Повторить").size(12.0)),
                 );
                 if redo.on_hover_text("Повторить (Ctrl+Shift+Z)").clicked() {
                     self.state.redo();
@@ -1412,11 +1469,13 @@ impl eframe::App for GuiApp {
                         ctx.set_zoom_factor(1.0);
                     }
                 }
-                // Справа: путь файла — середина обрезана, полный путь в
-                // подсказке, клик открывает папку в проводнике.
+                // Справа: путь файла — середина обрезана по оставшейся ширине,
+                // полный путь в подсказке, клик открывает папку в проводнике.
+                let path_max = (((ui.available_width() - 52.0) / 6.2).floor() as i32)
+                    .clamp(14, 56) as usize;
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let path = self.active_path();
-                    let display = truncate_middle(&path.display().to_string(), 56);
+                    let display = truncate_middle(&path.display().to_string(), path_max);
                     let file_label = ui
                         .add(
                             egui::Label::new(
@@ -1455,9 +1514,11 @@ impl eframe::App for GuiApp {
                         // конкретная клавиша не выбрана.
                         let t = tokens(self.dark);
                         let overview_active = selection.is_none();
-                        let overview = ui.add(
+                        let width = ui.available_width();
+                        let overview = ui.add_sized(
+                            [width, 30.0],
                             egui::Button::new(
-                                egui::RichText::new("⌂ Обзор всех клавиш")
+                                egui::RichText::new("Обзор всех клавиш")
                                     .font(semibold(13.5))
                                     .color(if overview_active {
                                         t.accent_text
@@ -1709,7 +1770,7 @@ impl GuiApp {
     }
 
     /// Тост: последнее сообщение статуса в правом верхнем углу — с тенью,
-    /// семантической полосой слева и кнопкой [✕]. Ошибки живут 12 секунд,
+    /// семантической полосой слева и кнопкой [×]. Ошибки живут 12 секунд,
     /// успех — 5 (см. [`AppState::status_duration`]).
     pub(super) fn draw_toast(&mut self, ctx: &egui::Context) {
         let Some((ok, message)) = &self.state.status else {
@@ -1717,7 +1778,7 @@ impl GuiApp {
         };
         let t = tokens(self.dark);
         let accent_color = if *ok { t.success } else { t.error };
-        let symbol = if *ok { "✔" } else { "✘" };
+        let symbol = if *ok { "●" } else { "!" };
         let mut dismissed = false;
         egui::Area::new(egui::Id::new("toast"))
             .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-16.0, 96.0))
@@ -1743,7 +1804,7 @@ impl GuiApp {
                             );
                             ui.label(egui::RichText::new(message).color(t.text));
                             if ui
-                                .button(egui::RichText::new("✕").size(11.0))
+                                .button(egui::RichText::new("×").size(13.0))
                                 .on_hover_text("Скрыть")
                                 .clicked()
                             {

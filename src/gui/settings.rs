@@ -120,7 +120,7 @@ impl super::GuiApp {
             }
             hint(ui, "Программа будет запускаться при входе в систему (тихо, в трей)");
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Горячая клавиша переключения:");
                 let mut toggle_hotkey = self.state.config.settings.toggle_hotkey.clone();
                 if ui
@@ -192,7 +192,7 @@ impl super::GuiApp {
             }
             hint(ui, "Пауза после нажатия, чтобы окно успело получить фокус (0 = без паузы)");
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Формат даты (например, %d.%m.%Y):");
                 let mut date_format = self.state.config.settings.date_format.clone();
                 if ui
@@ -205,7 +205,7 @@ impl super::GuiApp {
                     self.state.config.settings.date_format = date_format;
                 }
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Формат времени (например, %H:%M):");
                 let mut time_format = self.state.config.settings.time_format.clone();
                 if ui
@@ -269,7 +269,7 @@ impl super::GuiApp {
                                 }
                             });
                         });
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label("Процесс:");
                             if ui
                                 .add(

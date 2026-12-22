@@ -292,7 +292,7 @@ impl super::GuiApp {
             ui.add_space(2.0);
             muted(ui, format!("Файл: {}", path.display()));
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Поиск:");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.log_filter_text).desired_width(220.0),

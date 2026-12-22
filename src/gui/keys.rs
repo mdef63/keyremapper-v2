@@ -597,50 +597,64 @@ fn format_check_actions(actions: &[Action]) -> String {
     rendered
 }
 
+/// Содержимое карточки-метрики обзора.
+struct MetricCard<'a> {
+    title: &'a str,
+    value: &'a str,
+    value_color: egui::Color32,
+    note: Option<&'a str>,
+    note_color: egui::Color32,
+    /// Вся карточка кликабельна; вложенных кнопок нет, чтобы они не
+    /// вылезали за пределы карточки.
+    clickable: bool,
+}
+
 /// Карточка-метрика обзора: заголовок, крупное значение и заметка.
-/// Возвращает отклик и прямоугольник карточки (для оверлейных кнопок).
 fn stat_card(
     ui: &mut egui::Ui,
     size: egui::Vec2,
-    sense: egui::Sense,
-    title: &str,
-    value: &str,
-    value_color: egui::Color32,
-    note: Option<&str>,
-) -> (egui::Response, egui::Rect) {
+    card: MetricCard<'_>,
+) -> egui::Response {
     let t = tokens(ui.visuals().dark_mode);
+    let sense = if card.clickable {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
     let (rect, response) = ui.allocate_at_least(size, sense);
-    let stroke = if response.hovered() {
+    let hovered = card.clickable && response.hovered();
+    let fill = if hovered { t.surface_hover } else { t.surface };
+    let stroke = if hovered {
         egui::Stroke::new(1.5_f32, t.accent)
     } else {
         egui::Stroke::new(1.0_f32, t.border)
     };
     ui.painter()
-        .rect(rect, egui::Rounding::same(10.0), t.surface, stroke);
+        .rect(rect, egui::Rounding::same(10.0), fill, stroke);
     ui.painter().text(
-        egui::pos2(rect.left() + 12.0, rect.top() + 8.0),
+        egui::pos2(rect.left() + 14.0, rect.top() + 10.0),
         egui::Align2::LEFT_TOP,
-        title,
+        card.title,
         egui::FontId::proportional(12.5),
         t.text_secondary,
     );
     ui.painter().text(
-        egui::pos2(rect.left() + 12.0, rect.top() + 26.0),
+        egui::pos2(rect.left() + 14.0, rect.top() + 29.0),
         egui::Align2::LEFT_TOP,
-        value,
+        card.value,
         semibold(16.0),
-        value_color,
+        card.value_color,
     );
-    if let Some(note) = note {
+    if let Some(note) = card.note {
         ui.painter().text(
-            egui::pos2(rect.left() + 12.0, rect.bottom() - 8.0),
+            egui::pos2(rect.left() + 14.0, rect.bottom() - 9.0),
             egui::Align2::LEFT_BOTTOM,
             note,
             egui::FontId::proportional(11.5),
-            t.text_muted,
+            card.note_color,
         );
     }
-    (response, rect)
+    response
 }
 
 impl super::GuiApp {
@@ -878,7 +892,6 @@ impl super::GuiApp {
                     if matched.is_empty() {
                         empty_state(
                             ui,
-                            "○",
                             "Ничего не найдено",
                             "Измените запрос или введите символ по коду.",
                         );
@@ -928,8 +941,8 @@ impl super::GuiApp {
                     }
 
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Ввести по коду (например, 0x20BD, 8364 или сам символ):");
+                    ui.label("Ввести по коду (например, 0x20BD, 8364 или сам символ):");
+                    ui.horizontal_wrapped(|ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut special_code_input)
                                 .desired_width(180.0),
@@ -1026,7 +1039,6 @@ impl super::GuiApp {
                     if draft.steps.is_empty() {
                         empty_state(
                             ui,
-                            "≡",
                             "Нет шагов",
                             "Добавьте первое действие: текст, спецсимвол, дату, клавишу или паузу.",
                         );
@@ -1059,19 +1071,27 @@ impl super::GuiApp {
                                                 remove_index = Some(index);
                                             }
                                             if ui
-                                                .button("⧉")
+                                                .button("Копия")
                                                 .on_hover_text("Дублировать шаг")
                                                 .clicked()
                                             {
                                                 step_action = Some((index, StepMove::Duplicate));
                                             }
                                             if ui
-                                                .add_enabled(index + 1 < total_steps, egui::Button::new("↓"))
+                                                .add_enabled(
+                                                    index + 1 < total_steps,
+                                                    egui::Button::new("Ниже"),
+                                                )
+                                                .on_hover_text("Переместить шаг ниже")
                                                 .clicked()
                                             {
                                                 step_action = Some((index, StepMove::Down));
                                             }
-                                            if ui.add_enabled(index > 0, egui::Button::new("↑")).clicked() {
+                                            if ui
+                                                .add_enabled(index > 0, egui::Button::new("Выше"))
+                                                .on_hover_text("Переместить шаг выше")
+                                                .clicked()
+                                            {
                                                 step_action = Some((index, StepMove::Up));
                                             }
                                         },
@@ -1354,7 +1374,7 @@ impl super::GuiApp {
                     if crate::hotkey::is_common_combo(&spec) {
                         warning_label(
                             ui,
-                            "⚠ Часто используемое сочетание: перехват заблокирует его в подходящих окнах",
+                            "Часто используемое сочетание: перехват заблокирует его в подходящих окнах",
                         );
                     }
                 }
@@ -1419,8 +1439,8 @@ impl super::GuiApp {
         }
     }
 
-    /// Домашний обзор: карточки-метрики, ряд кейкапов F1–F12, легенда
-    /// цветов, дополнительные сочетания, правила профилей и шпаргалка
+    /// Домашний обзор: адаптивные карточки-метрики, сетка кейкапов F1–F12,
+    /// легенда цветов, дополнительные сочетания, правила профилей и шпаргалка
     /// горячих клавиш.
     pub(super) fn draw_overview(&mut self, ui: &mut egui::Ui) {
         // Снимок данных: обработчики кликов ниже уже меняют `self`.
@@ -1459,130 +1479,187 @@ impl super::GuiApp {
         let toggle_label = crate::hotkey::parse_hotkey(self.state.config.settings.toggle_hotkey.trim())
             .map(|spec| spec.label())
             .unwrap_or_else(|_| self.state.config.settings.toggle_hotkey.clone());
+        let target = first_free.unwrap_or(KeyId::F1);
+        let t = tokens(self.dark);
+        let disabled_note = match (disabled_count > 0, autostart) {
+            (true, false) => Some(format!("Отключено: {disabled_count}")),
+            (false, true) => Some("Автозапуск включён".to_string()),
+            (true, true) => Some(format!("Отключено: {disabled_count} · Автозапуск")),
+            (false, false) => None,
+        };
+        let apps_value = if target_count > 0 {
+            format!("{target_count} фильтров")
+        } else {
+            "Глобально".to_string()
+        };
+        let excluded_note =
+            (excluded_count > 0).then(|| format!("Исключено: {excluded_count}"));
+        let (running_value, running_color) = if running {
+            ("● Запущен", t.success)
+        } else {
+            ("● Остановлен", t.text_muted)
+        };
+
+        let mut clicked_card: Option<usize> = None;
+        let mut selected_key: Option<KeyId> = None;
+        let mut open_log = false;
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading("Обзор всех клавиш");
-            ui.add_space(8.0);
+            ui.add_space(10.0);
 
-            // Ряд из четырёх кликабельных карточек-метрик.
-            ui.horizontal(|ui| {
-                let card_width = (ui.available_width() - 24.0) / 4.0;
-                let card_size = egui::vec2(card_width, 78.0);
-                let t = tokens(ui.visuals().dark_mode);
-                let disabled_note = match (disabled_count > 0, autostart) {
-                    (true, false) => Some(format!("Отключено: {disabled_count}")),
-                    (false, true) => Some("Автозапуск включён".to_string()),
-                    (true, true) => Some(format!("Отключено: {disabled_count} · Автозапуск")),
-                    (false, false) => None,
-                };
-                let (card1, _) = stat_card(
-                    ui,
-                    card_size,
-                    egui::Sense::click(),
-                    "Клавиши F1–F12",
-                    &format!("{configured} из {}", KeyId::ALL.len()),
-                    t.text,
-                    disabled_note.as_deref(),
-                );
-                if card1.clicked() {
-                    self.active_tab = Tab::Key;
-                    self.state.selected = Some(Target::Key(first_free.unwrap_or(KeyId::F1)));
+            // Карточки-метрики: 4 колонки на широком окне, 2 или 1 на узком.
+            let avail = ui.available_width().max(160.0);
+            let gap = 12.0;
+            let cols: usize = if avail >= 720.0 {
+                4
+            } else if avail >= 380.0 {
+                2
+            } else {
+                1
+            };
+            let card_w = ((avail - gap * (cols - 1) as f32) / cols as f32)
+                .floor()
+                .max(120.0);
+            let card_h = 86.0;
+            let mut card_index = 0usize;
+            while card_index < 4 {
+                if card_index > 0 {
+                    ui.add_space(gap);
                 }
-
-                let (card2, _) = stat_card(
-                    ui,
-                    card_size,
-                    egui::Sense::click(),
-                    "Автозамена",
-                    &hotstring_count.to_string(),
-                    t.text,
-                    None,
-                );
-                if card2.clicked() {
-                    self.active_tab = Tab::Hotstrings;
-                }
-
-                let apps_value = if target_count > 0 {
-                    format!("{target_count} фильтров")
-                } else {
-                    "Глобально".to_string()
-                };
-                let excluded_note = (excluded_count > 0).then(|| format!("Исключено: {excluded_count}"));
-                let (card3, _) = stat_card(
-                    ui,
-                    card_size,
-                    egui::Sense::click(),
-                    "Приложения",
-                    &apps_value,
-                    t.text,
-                    excluded_note.as_deref(),
-                );
-                if card3.clicked() {
-                    self.active_tab = Tab::Processes;
-                }
-
-                let (value, value_color) = if running {
-                    ("● Запущен", t.success)
-                } else {
-                    ("● Остановлен", t.text_muted)
-                };
-                let (_, rect4) = stat_card(
-                    ui,
-                    card_size,
-                    egui::Sense::hover(),
-                    "Перехват",
-                    value,
-                    value_color,
-                    None,
-                );
-                if !running {
-                    let btn_rect = egui::Rect::from_min_size(
-                        egui::pos2(rect4.right() - 96.0, rect4.bottom() - 27.0),
-                        egui::vec2(88.0, 22.0),
-                    );
-                    if ui.put(btn_rect, egui::Button::new("▶ Запустить").small()).clicked() {
-                        let path = self.active_path();
-                        let profile = self.current_profile.clone();
-                        self.state.save(&path);
-                        if self.state.status.as_ref().is_some_and(|(ok, _)| *ok) {
-                            if let Err(err) = super::spawn_interception(&path, profile.as_deref()) {
-                                self.state.set_status((false, format!("Ошибка запуска: {err:#}")));
+                let row_start = card_index;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for index in row_start..(row_start + cols).min(4) {
+                        let clicked = match index {
+                            0 => stat_card(
+                                ui,
+                                egui::vec2(card_w, card_h),
+                                MetricCard {
+                                    title: "Клавиши F1–F12",
+                                    value: &format!("{configured} из {}", KeyId::ALL.len()),
+                                    value_color: t.text,
+                                    note: disabled_note.as_deref(),
+                                    note_color: t.text_muted,
+                                    clickable: true,
+                                },
+                            )
+                            .clicked(),
+                            1 => stat_card(
+                                ui,
+                                egui::vec2(card_w, card_h),
+                                MetricCard {
+                                    title: "Автозамена",
+                                    value: &hotstring_count.to_string(),
+                                    value_color: t.text,
+                                    note: None,
+                                    note_color: t.text_muted,
+                                    clickable: true,
+                                },
+                            )
+                            .clicked(),
+                            2 => stat_card(
+                                ui,
+                                egui::vec2(card_w, card_h),
+                                MetricCard {
+                                    title: "Приложения",
+                                    value: &apps_value,
+                                    value_color: t.text,
+                                    note: excluded_note.as_deref(),
+                                    note_color: t.text_muted,
+                                    clickable: true,
+                                },
+                            )
+                            .clicked(),
+                            _ => {
+                                let note = if running {
+                                    "Работает в фоне"
+                                } else {
+                                    "▶ Запустить"
+                                };
+                                let note_color = if running {
+                                    t.text_muted
+                                } else {
+                                    t.accent_text
+                                };
+                                stat_card(
+                                    ui,
+                                    egui::vec2(card_w, card_h),
+                                    MetricCard {
+                                        title: "Перехват",
+                                        value: running_value,
+                                        value_color: running_color,
+                                        note: Some(note),
+                                        note_color,
+                                        clickable: !running,
+                                    },
+                                )
+                                .clicked()
                             }
+                        };
+                        if clicked {
+                            clicked_card = Some(index);
                         }
                     }
-                }
-            });
-            ui.add_space(14.0);
+                });
+                card_index += cols;
+            }
 
-            // Ряд кейкапов F1–F12: три кластера по четыре клавиши.
+            ui.add_space(16.0);
+            ui.label(egui::RichText::new("Клавиши F1–F12").font(semibold(14.0)));
+            ui.add_space(6.0);
+
+            // Сетка кейкапов: ширина столбцов подстраивается под окно,
+            // поэтому клавиши не сбиваются в случайные ряды.
+            let key_avail = ui.available_width().max(160.0);
+            let key_gap = 8.0;
+            let key_cols: usize = if key_avail >= 900.0 {
+                4
+            } else if key_avail >= 640.0 {
+                3
+            } else if key_avail >= 360.0 {
+                2
+            } else {
+                1
+            };
+            let cell_w =
+                ((key_avail - key_gap * (key_cols - 1) as f32) / key_cols as f32).floor();
+            for row in KeyId::ALL.chunks(key_cols) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = key_gap;
+                    for key in row {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(cell_w, 36.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_width(cell_w);
+                                let remapping = self.state.config.remappings.get(key);
+                                let enabled =
+                                    is_key_enabled(*key, &self.state.config.settings.disabled_keys);
+                                if keycap(ui, *key, remapping, false, enabled).clicked() {
+                                    selected_key = Some(*key);
+                                }
+                            },
+                        );
+                    }
+                });
+                ui.add_space(6.0);
+            }
+
+            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                for (index, key) in KeyId::ALL.iter().enumerate() {
-                    if index > 0 && index % 4 == 0 {
-                        ui.add_space(12.0);
-                    }
-                    let remapping = self.state.config.remappings.get(key);
-                    let enabled = is_key_enabled(*key, &self.state.config.settings.disabled_keys);
-                    if keycap(ui, *key, remapping, false, enabled).clicked() {
-                        self.active_tab = Tab::Key;
-                        self.state.selected = Some(Target::Key(*key));
-                    }
-                }
-            });
-
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                let target = first_free.unwrap_or(KeyId::F1);
                 if primary_button(ui, &format!("Настроить {target}")).clicked() {
-                    self.active_tab = Tab::Key;
-                    self.state.selected = Some(Target::Key(target));
+                    selected_key = Some(target);
                 }
                 if ui.button("Открыть журнал").clicked() {
-                    self.active_tab = Tab::Log;
+                    open_log = true;
                 }
             });
 
             // Легенда цветов типов действий.
-            ui.add_space(14.0);
+            ui.add_space(16.0);
+            ui.label(egui::RichText::new("Типы действий").font(semibold(14.0)));
+            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 let legend = [
                     ("Текст", ACCENT),
@@ -1602,64 +1679,113 @@ impl super::GuiApp {
 
             if !extras.is_empty() {
                 ui.add_space(14.0);
-                ui.label(egui::RichText::new("Дополнительные сочетания").font(semibold(14.0)));
-                ui.add_space(2.0);
-                ui.horizontal_wrapped(|ui| {
-                    for keys in &extras {
-                        match crate::hotkey::parse_hotkey(keys) {
-                            Ok(spec) => kbd_combo(ui, &combo_parts(&spec.canonical_label())),
-                            Err(_) => {
-                                let label = if keys.trim().is_empty() {
-                                    "Новое сочетание".to_string()
-                                } else {
-                                    keys.clone()
-                                };
-                                muted(ui, label);
+                subcard(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(
+                        egui::RichText::new("Дополнительные сочетания").font(semibold(14.0)),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for keys in &extras {
+                            match crate::hotkey::parse_hotkey(keys) {
+                                Ok(spec) => {
+                                    kbd_combo(ui, &combo_parts(&spec.canonical_label()))
+                                }
+                                Err(_) => {
+                                    let label = if keys.trim().is_empty() {
+                                        "Новое сочетание".to_string()
+                                    } else {
+                                        keys.clone()
+                                    };
+                                    muted(ui, label);
+                                }
                             }
+                            ui.add_space(6.0);
                         }
-                        ui.add_space(6.0);
-                    }
+                    });
                 });
             }
 
             if !rules.is_empty() {
                 ui.add_space(14.0);
-                ui.label(egui::RichText::new("Правила профилей").font(semibold(14.0)));
-                ui.add_space(2.0);
-                for (process, profile) in &rules {
-                    ui.label(format!("{process} → профиль «{profile}»"));
-                }
+                subcard(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(egui::RichText::new("Правила профилей").font(semibold(14.0)));
+                    ui.add_space(4.0);
+                    for (process, profile) in &rules {
+                        ui.label(format!("{process} — профиль «{profile}»"));
+                    }
+                });
             }
 
             // Шпаргалка горячих клавиш.
             ui.add_space(14.0);
-            ui.label(egui::RichText::new("Горячие клавиши").font(semibold(14.0)));
-            ui.add_space(2.0);
-            ui.horizontal_wrapped(|ui| {
+            subcard(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(egui::RichText::new("Горячие клавиши").font(semibold(14.0)));
+                ui.add_space(4.0);
                 let secondary = tokens(ui.visuals().dark_mode).text_secondary;
-                let caption = |ui: &mut egui::Ui, text: &str| {
-                    ui.label(egui::RichText::new(text).size(12.5).color(secondary));
-                    ui.add_space(8.0);
+                // Каждая подсказка — единый блок «клавиши + подпись», чтобы
+                // перенос строки не отрывал подпись от сочетания.
+                let hint_block = |ui: &mut egui::Ui, parts: &[&str], caption: &str| {
+                    ui.horizontal(|ui| {
+                        kbd_combo(ui, parts);
+                        ui.label(egui::RichText::new(caption).size(12.5).color(secondary));
+                    });
                 };
-                kbd_combo(ui, &combo_parts(&toggle_label));
-                caption(ui, "перехват вкл/выкл");
-                kbd_combo(ui, &["Ctrl", "S"]);
-                caption(ui, "сохранить");
-                kbd_combo(ui, &["Ctrl", "Z"]);
-                caption(ui, "отменить");
-                kbd_combo(ui, &["Ctrl", "Shift", "Z"]);
-                caption(ui, "повторить");
-                kbd_combo(ui, &["Ctrl", "="]);
-                ui.label(egui::RichText::new("масштаб").size(12.5).color(secondary));
+                ui.horizontal_wrapped(|ui| {
+                    hint_block(ui, &combo_parts(&toggle_label), "перехват вкл/выкл");
+                    ui.add_space(10.0);
+                    hint_block(ui, &["Ctrl", "S"], "сохранить");
+                    ui.add_space(10.0);
+                    hint_block(ui, &["Ctrl", "Z"], "отменить");
+                    ui.add_space(10.0);
+                    hint_block(ui, &["Ctrl", "Shift", "Z"], "повторить");
+                });
                 ui.add_space(4.0);
-                kbd_combo(ui, &["Ctrl", "-"]);
-                ui.label(egui::RichText::new("масштаб").size(12.5).color(secondary));
-                ui.add_space(4.0);
-                kbd_combo(ui, &["Ctrl", "0"]);
-                ui.label(egui::RichText::new("100%").size(12.5).color(secondary));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new("Масштаб интерфейса:")
+                            .size(12.5)
+                            .color(secondary),
+                    );
+                    hint_block(ui, &["Ctrl", "="], "увеличить");
+                    ui.add_space(8.0);
+                    hint_block(ui, &["Ctrl", "-"], "уменьшить");
+                    ui.add_space(8.0);
+                    hint_block(ui, &["Ctrl", "0"], "сбросить до 100%");
+                });
             });
             ui.add_space(8.0);
         });
+
+        match clicked_card {
+            Some(0) => {
+                self.active_tab = Tab::Key;
+                self.state.selected = Some(Target::Key(target));
+            }
+            Some(1) => self.active_tab = Tab::Hotstrings,
+            Some(2) => self.active_tab = Tab::Processes,
+            Some(3) => {
+                let path = self.active_path();
+                let profile = self.current_profile.clone();
+                self.state.save(&path);
+                if self.state.status.as_ref().is_some_and(|(ok, _)| *ok) {
+                    if let Err(err) = super::spawn_interception(&path, profile.as_deref()) {
+                        self.state
+                            .set_status((false, format!("Ошибка запуска: {err:#}")));
+                    }
+                }
+            }
+            _ => {}
+        }
+        if let Some(key) = selected_key {
+            self.active_tab = Tab::Key;
+            self.state.selected = Some(Target::Key(key));
+        }
+        if open_log {
+            self.active_tab = Tab::Log;
+        }
     }
 
     /// Карточка «Предпросмотр» внизу вкладки «Клавиша».
@@ -1700,7 +1826,7 @@ impl super::GuiApp {
                     ui.horizontal_wrapped(|ui| {
                         for (index, part) in parts.iter().enumerate() {
                             if index > 0 {
-                                ui.label(egui::RichText::new("→").color(tokens(dark).text_muted));
+                                ui.label(egui::RichText::new("»").color(tokens(dark).text_muted));
                             }
                             chip(ui, part, accent);
                         }
@@ -1726,7 +1852,7 @@ impl super::GuiApp {
                 for key in KeyId::ALL {
                     if self.state.config.remappings.contains_key(&key) {
                         any = true;
-                        if ui.button(format!("{key} →")).clicked() {
+                        if ui.button(format!("Проверить {key}")).clicked() {
                             pressed = Some(key);
                         }
                     }
@@ -1794,7 +1920,7 @@ impl super::GuiApp {
                         Some(hotstring) => success_label(
                             ui,
                             format!(
-                                "✔ Триггер «{}» сработал на разделителе «{delimiter}»: вставить «{}»",
+                                "Триггер «{}» сработал на разделителе «{delimiter}»: вставить «{}»",
                                 hotstring.trigger,
                                 hotstring.value.chars().take(60).collect::<String>()
                             ),

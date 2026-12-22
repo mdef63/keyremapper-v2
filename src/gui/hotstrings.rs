@@ -45,7 +45,7 @@ impl super::GuiApp {
             .map(|hotstring| hotstring.trigger.trim().to_lowercase())
             .collect();
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Поиск (триггер или значение):");
             ui.add(
                 egui::TextEdit::singleline(&mut hotstring_search)
@@ -58,14 +58,12 @@ impl super::GuiApp {
         if total == 0 {
             empty_state(
                 ui,
-                "⇄",
                 "Нет строк автозамены",
-                "Пример: ;договор → Здравствуйте! Мы получили ваш договор. Добавьте первую строку кнопкой ниже.",
+                "Пример: ;договор — Здравствуйте! Мы получили ваш договор. Добавьте первую строку кнопкой ниже.",
             );
         } else if matched.is_empty() {
             empty_state(
                 ui,
-                "○",
                 "Ничего не найдено",
                 "Измените запрос поиска или добавьте новую строку автозамены.",
             );
@@ -97,19 +95,19 @@ impl super::GuiApp {
                     if trigger.trim().is_empty() && !value.trim().is_empty() {
                         warning_label(
                             ui,
-                            "⚠ Триггер пуст — заполните его или удалите строку",
+                            "Триггер пуст — заполните его или удалите строку",
                         );
                     }
                     if !trigger.trim().is_empty() && trigger.chars().any(char::is_whitespace) {
-                        error_label(ui, "⚠ Триггер не должен содержать пробелы");
+                        error_label(ui, "Триггер не должен содержать пробелы");
                     }
                     if !trigger.trim().is_empty() && value.trim().is_empty() {
-                        warning_label(ui, "⚠ Значение пустое");
+                        warning_label(ui, "Значение пустое");
                     }
                     if duplicate {
                         error_label(
                             ui,
-                            "⚠ Повторяющийся триггер (регистр не учитывается)",
+                            "Повторяющийся триггер (регистр не учитывается)",
                         );
                     }
 
@@ -129,7 +127,10 @@ impl super::GuiApp {
 
                     hint(ui, "Триггер, например: ;договор");
                     if ui
-                        .add(egui::TextEdit::singleline(&mut trigger))
+                        .add(
+                            egui::TextEdit::singleline(&mut trigger)
+                                .desired_width(f32::INFINITY),
+                        )
                         .changed()
                     {
                         edits.push((index, trigger.clone(), value.clone()));

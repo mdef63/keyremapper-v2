@@ -14,7 +14,6 @@ impl super::GuiApp {
         if self.state.config.target_processes.is_empty() {
             empty_state(
                 ui,
-                "◎",
                 "Глобальный режим",
                 "Перехват работает во всех окнах. Добавьте целевой процесс, чтобы ограничить перехват.",
             );
@@ -33,7 +32,7 @@ impl super::GuiApp {
         apply_process_edits(&mut self.state.config.target_processes, &target_edits);
 
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("Добавить процесс").clicked() {
                 self.state.push_history();
                 self.state.config.target_processes.push(TargetProcess::new(""));
@@ -66,7 +65,6 @@ impl super::GuiApp {
         if self.state.config.excluded_processes.is_empty() {
             empty_state(
                 ui,
-                "○",
                 "Нет исключений",
                 "Исключённые процессы игнорируются перехватом. Список пуст — исключения не заданы.",
             );
@@ -85,7 +83,7 @@ impl super::GuiApp {
         apply_process_edits(&mut self.state.config.excluded_processes, &excluded_edits);
 
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("Добавить процесс").clicked() {
                 self.state.push_history();
                 self.state.config.excluded_processes.push(TargetProcess::new(""));
@@ -118,7 +116,7 @@ impl super::GuiApp {
         egui::Window::new("Выбор из запущенных процессов")
             .default_size([560.0, 420.0])
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Поиск (имя или путь):");
                     ui.add(egui::TextEdit::singleline(&mut search));
                 });
@@ -183,9 +181,9 @@ impl super::GuiApp {
                     }
                 }
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui
-                        .button("↻ Обновить список")
+                        .button("Обновить список")
                         .on_hover_text("Пересобрать список запущенных процессов")
                         .clicked()
                     {
@@ -286,12 +284,48 @@ fn draw_process_list(
                     });
                 });
 
-                ui.horizontal(|ui| {
+                let wide = ui.available_width() >= 760.0;
+                if wide {
+                    ui.horizontal(|ui| {
+                        ui.label("Имя (например, notepad.exe):");
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut name)
+                                    .desired_width(180.0),
+                            )
+                            .changed()
+                        {
+                            edits.push(ProcessEdit {
+                                index,
+                                name: name.clone(),
+                                path: path.clone(),
+                                title_regex: title_regex.clone(),
+                            });
+                        }
+                        ui.label("Путь (необязательно):");
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut path)
+                                    .desired_width(180.0),
+                            )
+                            .changed()
+                        {
+                            edits.push(ProcessEdit {
+                                index,
+                                name: name.clone(),
+                                path: path.clone(),
+                                title_regex: title_regex.clone(),
+                            });
+                        }
+                    });
+                } else {
+                    // Узкая центральная панель: поля друг под другом,
+                    // иначе они уезжают за край карточки.
                     ui.label("Имя (например, notepad.exe):");
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut name)
-                                .desired_width(180.0),
+                                .desired_width(f32::INFINITY),
                         )
                         .changed()
                     {
@@ -306,7 +340,7 @@ fn draw_process_list(
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut path)
-                                .desired_width(180.0),
+                                .desired_width(f32::INFINITY),
                         )
                         .changed()
                     {
@@ -317,11 +351,14 @@ fn draw_process_list(
                             title_regex: title_regex.clone(),
                         });
                     }
-                });
+                }
 
                 ui.label("Заголовок окна (Regex, необязательно):");
                 if ui
-                    .add(egui::TextEdit::singleline(&mut title_regex))
+                    .add(
+                        egui::TextEdit::singleline(&mut title_regex)
+                            .desired_width(f32::INFINITY),
+                    )
                     .changed()
                 {
                     edits.push(ProcessEdit {

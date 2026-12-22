@@ -530,11 +530,11 @@ pub fn action_type_icon(remapping: Option<&Remapping>) -> &'static str {
     match remapping {
         Some(Remapping::Text { .. }) => "Aa",
         Some(Remapping::SpecialChar { .. }) => "Ω",
-        Some(Remapping::DateTime { .. }) => "◷",
+        Some(Remapping::DateTime { .. }) => "Д",
         Some(Remapping::Sequence { .. }) => "»",
         Some(Remapping::Hotkey { .. }) => "+",
         Some(Remapping::Launch { .. }) => "▶",
-        None => "○",
+        None => "—",
     }
 }
 
@@ -554,7 +554,7 @@ pub fn keycap(
 ) -> Response {
     let dark = ui.visuals().dark_mode;
     let tokens = tokens(dark);
-    let width = ui.available_width().clamp(160.0, 240.0);
+    let width = ui.available_width().clamp(160.0, 300.0);
     let (rect, response) =
         ui.allocate_at_least(egui::vec2(width, 36.0), egui::Sense::click());
 
@@ -814,7 +814,10 @@ pub fn subcard<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         .rounding(egui::Rounding::same(10.0))
         .inner_margin(egui::Margin::same(12.0))
         .stroke(egui::Stroke::new(1.0_f32, tokens.border))
-        .show(ui, add)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            add(ui)
+        })
         .inner
 }
 
@@ -864,9 +867,9 @@ pub fn kbd_combo(ui: &mut Ui, parts: &[&str]) {
     });
 }
 
-/// Заглушка пустого состояния: иконка, заголовок и подсказка —
-/// по центру рамки `surface_alt`.
-pub fn empty_state(ui: &mut Ui, icon: &str, title: &str, hint_text: &str) {
+/// Заглушка пустого состояния: акцентная точка, заголовок и подсказка —
+/// по центру рамки `surface_alt`. Без экзотических символов шрифта.
+pub fn empty_state(ui: &mut Ui, title: &str, hint_text: &str) {
     let tokens = tokens(ui.visuals().dark_mode);
     egui::Frame::none()
         .fill(tokens.surface_alt)
@@ -877,17 +880,17 @@ pub fn empty_state(ui: &mut Ui, icon: &str, title: &str, hint_text: &str) {
             ui.vertical_centered(|ui| {
                 ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new(icon)
-                        .size(26.0)
-                        .color(tokens.text_muted),
+                    egui::RichText::new("●")
+                        .size(10.0)
+                        .color(tokens.accent),
                 );
-                ui.add_space(4.0);
+                ui.add_space(2.0);
                 ui.label(
                     egui::RichText::new(title)
                         .font(semibold(15.0))
                         .color(tokens.text),
                 );
-                ui.add_space(2.0);
+                ui.add_space(3.0);
                 ui.label(
                     egui::RichText::new(hint_text)
                         .size(12.5)
