@@ -4,7 +4,7 @@
 use eframe::egui;
 
 use crate::config::TargetProcess;
-use crate::ui_style::{error_label, hint, muted};
+use crate::ui_style::{empty_state, error_label, hint, muted, subcard};
 use super::PendingDelete;
 
 impl super::GuiApp {
@@ -12,7 +12,12 @@ impl super::GuiApp {
         ui.heading("Целевые процессы");
 
         if self.state.config.target_processes.is_empty() {
-            ui.label("Список пуст — перехват работает глобально, в любом окне.");
+            empty_state(
+                ui,
+                "◎",
+                "Глобальный режим",
+                "Перехват работает во всех окнах. Добавьте целевой процесс, чтобы ограничить перехват.",
+            );
         }
 
         let mut remove_target: Option<usize> = None;
@@ -59,7 +64,12 @@ impl super::GuiApp {
         ui.add_space(2.0);
 
         if self.state.config.excluded_processes.is_empty() {
-            ui.label("Список пуст — исключения не заданы.");
+            empty_state(
+                ui,
+                "○",
+                "Нет исключений",
+                "Исключённые процессы игнорируются перехватом. Список пуст — исключения не заданы.",
+            );
         }
 
         let mut remove_excluded: Option<usize> = None;
@@ -173,9 +183,23 @@ impl super::GuiApp {
                     }
                 }
                 ui.add_space(6.0);
-                if ui.button("Отмена").clicked() {
-                    close = true;
-                }
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("↻ Обновить список")
+                        .on_hover_text("Пересобрать список запущенных процессов")
+                        .clicked()
+                    {
+                        self.state.processes_cache = Some(
+                            crate::process_info::collect_running_processes()
+                                .map_err(|e| e.to_string()),
+                        );
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Отмена").clicked() {
+                            close = true;
+                        }
+                    });
+                });
             });
 
         self.processes_search = search;
@@ -240,14 +264,19 @@ fn draw_process_list(
 ) -> Vec<ProcessEdit> {
     let mut edits: Vec<ProcessEdit> = Vec::new();
 
+    let mut first_shown = true;
     for (index, filter) in processes.iter().enumerate() {
         let mut name = filter.name.clone().unwrap_or_default();
         let mut path = filter.path.clone().unwrap_or_default();
         let mut title_regex = filter.title_regex.clone().unwrap_or_default();
         let description = filter.describe();
 
+        if !first_shown {
+            ui.add_space(8.0);
+        }
+        first_shown = false;
         ui.push_id(index, |ui| {
-            ui.group(|ui| {
+            subcard(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(format!("{}. {description}", index + 1));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -2,9 +2,14 @@
 
 use eframe::egui;
 
-use crate::config::{MAX_PRE_INSERT_DELAY_MS, Settings, Theme};
+use crate::config::{
+    ProfileRule, TargetProcess, MAX_PRE_INSERT_DELAY_MS, Settings, Theme,
+};
 use crate::hotkey::parse_hotkey;
-use crate::ui_style::{apply_theme, card, error_label, hint, muted, section_header};
+use crate::ui_style::{
+    apply_theme, card, error_label, hint, kbd_combo, section_header, subcard,
+};
+use super::keys::{combo_parts, RecorderTarget};
 
 impl super::GuiApp {
     /// Вкладка «Параметры»: оформление, система, ввод и форматы.
@@ -127,11 +132,13 @@ impl super::GuiApp {
                 {
                     self.state.config.settings.toggle_hotkey = toggle_hotkey;
                 }
+                self.draw_recorder_button(ui, RecorderTarget::Toggle);
             });
-            hint(ui, "Например: Ctrl+Shift+F12");
+            hint(ui, "Например: Ctrl+Shift+F12 — или нажмите «Записать…» и введите сочетание.");
             match parse_hotkey(self.state.config.settings.toggle_hotkey.trim()) {
                 Ok(spec) => {
-                    muted(ui, format!("Включение/выключение перехвата: {}", spec.label()));
+                    let label = spec.label();
+                    kbd_combo(ui, &combo_parts(&label));
                 }
                 Err(err) => {
                     error_label(ui, format!("Неверная горячая клавиша: {err}"));
@@ -210,6 +217,100 @@ impl super::GuiApp {
             hint(
                 ui,
                 "В текстах и автозамене: %DATE% — дата, %TIME% — время, %CLIPBOARD% — буфер обмена, %SELECTION% — выделенный текст, %% — знак %.\nФормат можно задать на месте: %DATE:%d.%m.%Y%, %TIME:%H:%M% (внутри формата % не экранируется).",
+            );
+        });
+        ui.add_space(12.0);
+
+        card(ui, |ui| {
+            section_header(ui, "Правила профилей", |ui| {
+                if ui
+                    .button("Добавить правило")
+                    .on_hover_text("Окна процесса будут открываться с указанным профилем")
+                    .clicked()
+                {
+                    self.state.push_history();
+                    self.state.config.settings.profile_rules.push(ProfileRule {
+                        process: TargetProcess::new(""),
+                        profile: String::new(),
+                    });
+                }
+            });
+            ui.add_space(4.0);
+            if self.state.config.settings.profile_rules.is_empty() {
+                hint(
+                    ui,
+                    "Правил нет: программа всегда использует основной конфиг или профиль, выбранный в шапке.",
+                );
+            }
+
+            let mut remove_rule: Option<usize> = None;
+            let mut rule_edits: Vec<(usize, String, String)> = Vec::new();
+            let mut first_shown = true;
+            for (index, rule) in self.state.config.settings.profile_rules.iter().enumerate() {
+                if !first_shown {
+                    ui.add_space(8.0);
+                }
+                first_shown = false;
+                let mut name = rule.process.name.clone().unwrap_or_default();
+                let mut profile = rule.profile.clone();
+                let description = rule.process.describe();
+                ui.push_id(index, |ui| {
+                    subcard(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{}. {}", index + 1, description));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button("Удалить").clicked() {
+                                    remove_rule = Some(index);
+                                }
+                            });
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Процесс:");
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut name).desired_width(180.0),
+                                )
+                                .changed()
+                            {
+                                rule_edits.push((index, name.clone(), profile.clone()));
+                            }
+                            ui.label("Профиль:");
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut profile).desired_width(140.0),
+                                )
+                                .changed()
+                            {
+                                rule_edits.push((index, name.clone(), profile.clone()));
+                            }
+                        });
+                        hint(
+                            ui,
+                            "Окна этого процесса всегда открываются с указанным профилем настроек.",
+                        );
+                    });
+                });
+            }
+
+            // Правки в одном кадре обычно относятся к одному правилу:
+            // снимок в историю один, серия склеивается по индексу строки.
+            if let Some((index, _, _)) = rule_edits.first() {
+                self.state
+                    .push_history_coalesced(&format!("profile_rule:{index}"));
+            }
+            for (index, name, profile) in rule_edits {
+                if let Some(rule) = self.state.config.settings.profile_rules.get_mut(index) {
+                    rule.process.name = if name.is_empty() { None } else { Some(name) };
+                    rule.profile = profile;
+                }
+            }
+            if let Some(index) = remove_rule {
+                self.state.push_history();
+                self.state.config.settings.profile_rules.remove(index);
+            }
+            hint(
+                ui,
+                "Процесс ищется без учёта регистра; профиль — имя из списка профилей рядом с основным конфигом.",
             );
         });
     }

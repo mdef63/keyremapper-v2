@@ -3,7 +3,7 @@
 use eframe::egui;
 
 use crate::config::Hotstring;
-use crate::ui_style::{error_label, hint, muted, warning_label};
+use crate::ui_style::{empty_state, error_label, hint, muted, subcard, token_chip, warning_label};
 use super::PendingDelete;
 
 impl super::GuiApp {
@@ -55,10 +55,31 @@ impl super::GuiApp {
         });
         ui.add_space(4.0);
 
+        if total == 0 {
+            empty_state(
+                ui,
+                "⇄",
+                "Нет строк автозамены",
+                "Пример: ;договор → Здравствуйте! Мы получили ваш договор. Добавьте первую строку кнопкой ниже.",
+            );
+        } else if matched.is_empty() {
+            empty_state(
+                ui,
+                "○",
+                "Ничего не найдено",
+                "Измените запрос поиска или добавьте новую строку автозамены.",
+            );
+        }
+
+        let mut first_shown = true;
         for (index, hotstring) in self.state.config.hotstrings.iter().enumerate() {
             if !matched.contains(&index) {
                 continue;
             }
+            if !first_shown {
+                ui.add_space(8.0);
+            }
+            first_shown = false;
             let mut trigger = hotstring.trigger.clone();
             let mut value = hotstring.value.clone();
             let trigger_key = trigger.trim().to_lowercase();
@@ -70,7 +91,7 @@ impl super::GuiApp {
                     > 1;
 
             ui.push_id(index, |ui| {
-                ui.group(|ui| {
+                subcard(ui, |ui| {
                     // Живая проверка: предупреждения не блокируют редактирование,
                     // но помогают заметить проблему до сохранения.
                     if trigger.trim().is_empty() && !value.trim().is_empty() {
@@ -116,11 +137,25 @@ impl super::GuiApp {
 
                     hint(ui, "Текст, который вставится:");
                     if ui
-                        .add(egui::TextEdit::multiline(&mut value))
+                        .add(
+                            egui::TextEdit::multiline(&mut value)
+                                .desired_width(f32::INFINITY),
+                        )
                         .changed()
                     {
                         edits.push((index, trigger.clone(), value.clone()));
                     }
+
+                    // Чипы быстрой вставки подстановок.
+                    ui.add_space(2.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for token in ["%DATE%", "%TIME%", "%CLIPBOARD%", "%SELECTION%"] {
+                            if token_chip(ui, token).clicked() {
+                                value.push_str(token);
+                                edits.push((index, trigger.clone(), value.clone()));
+                            }
+                        }
+                    });
 
                     // Маленький предпросмотр значения с подстановками.
                     if !value.trim().is_empty() {
