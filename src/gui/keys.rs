@@ -877,6 +877,10 @@ impl super::GuiApp {
                     );
                 }
                 ActionType::Launch => {
+                    // Путь вне UTF-8 нельзя сохранить в JSON-конфигурацию:
+                    // показываем причину вместо тихого игнорирования.
+                    let mut pick_error: Option<&'static str> = None;
+
                     ui.label("Путь (программа, файл, папка или URL):");
                     ui.horizontal(|ui| {
                         if ui.text_edit_singleline(&mut draft.launch_path).changed() {
@@ -884,13 +888,19 @@ impl super::GuiApp {
                         }
                         if ui.button("Выбрать файл…").clicked() {
                             if let Some(file) = rfd::FileDialog::new().pick_file() {
-                                if let Some(path) = file.to_str() {
-                                    draft.launch_path = path.to_string();
-                                    changed = true;
+                                match file.to_str() {
+                                    Some(path) => {
+                                        draft.launch_path = path.to_string();
+                                        changed = true;
+                                    }
+                                    None => pick_error = Some("путь содержит символы вне UTF-8"),
                                 }
                             }
                         }
                     });
+                    if let Some(reason) = pick_error {
+                        error_label(ui, format!("Файл не выбран: {reason}."));
+                    }
                     hint(
                         ui,
                         "Например: notepad.exe, C:\\Windows\\notepad.exe или https://example.com",
@@ -911,13 +921,19 @@ impl super::GuiApp {
                         }
                         if ui.button("Выбрать папку…").clicked() {
                             if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                                if let Some(path) = dir.to_str() {
-                                    draft.launch_working_dir = path.to_string();
-                                    changed = true;
+                                match dir.to_str() {
+                                    Some(path) => {
+                                        draft.launch_working_dir = path.to_string();
+                                        changed = true;
+                                    }
+                                    None => pick_error = Some("путь содержит символы вне UTF-8"),
                                 }
                             }
                         }
                     });
+                    if let Some(reason) = pick_error {
+                        error_label(ui, format!("Папка не выбрана: {reason}."));
+                    }
                     hint(ui, "Пусто — текущий каталог");
 
                     if !draft.launch_path.trim().is_empty() {
