@@ -14,7 +14,7 @@ pub fn execute(file: &Path, config: Option<&Path>, profile: Option<&str>) -> Res
         .with_context(|| format!("не удалось прочитать {}", file.display()))?;
     let raw = raw.trim_start_matches('\u{FEFF}');
 
-    let imported: Config = serde_json::from_str(raw)
+    let imported: Config = Config::from_json_str(raw)
         .with_context(|| format!("{} не похож на конфигурацию KeyRemapper", file.display()))?;
     imported.validate()?;
 
@@ -76,11 +76,42 @@ mod tests {
         let source = dir.join("invalid.json");
         std::fs::write(
             &source,
-            r#"{"version": 1, "hotstrings": [{"trigger": "", "value": "текст"}]}"#,
+            r#"{"version": 2, "hotstrings": [{"trigger": "", "value": "текст"}]}"#,
         )
         .unwrap();
         assert!(execute(&source, Some(&target), None).is_err());
         assert!(!target.exists(), "невалидный файл не должен создаваться");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_migrates_v1_file_to_v2() {
+        let dir = std::env::temp_dir().join(format!("kr-import-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let source = dir.join("v1.json");
+        std::fs::write(
+            &source,
+            r#"{"version": 1, "remappings": {"F5": {"type": "text", "value": "привет"}}}"#,
+        )
+        .unwrap();
+
+        let target = dir.join("target.json");
+        execute(&source, Some(&target), None).unwrap();
+
+        // Импортированный файл записан уже по схеме v2.
+        let raw = std::fs::read_to_string(&target).unwrap();
+        assert!(raw.contains("\"version\": 2"), "{raw}");
+        let loaded = Config::load(&target).unwrap();
+        assert_eq!(loaded.version, 2);
+        assert_eq!(
+            loaded.remappings[&crate::config::KeyId::F5],
+            crate::config::Remapping::Text {
+                value: "привет".to_string()
+            }
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

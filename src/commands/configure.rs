@@ -648,6 +648,19 @@ fn show_config(session: &Session) {
         }
     }
 
+    console::print_line("");
+    if session.config.extra_remappings.is_empty() {
+        console::print_line("Дополнительные сочетания отсутствуют.");
+    } else {
+        console::print_line("Дополнительные сочетания:");
+        for extra in &session.config.extra_remappings {
+            let label = crate::hotkey::parse_hotkey(&extra.keys)
+                .map(|spec| spec.canonical_label())
+                .unwrap_or_else(|_| extra.keys.clone());
+            console::print_line(&format!("  {label} — {}", extra.remapping.describe()));
+        }
+    }
+
     if session.dirty {
         console::print_line("");
         console::print_line("Есть несохранённые изменения.");

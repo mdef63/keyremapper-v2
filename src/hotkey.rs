@@ -19,10 +19,29 @@ pub struct HotkeySpec {
     pub key: HotkeyKey,
 }
 
+/// Канонический порядок модификаторов: Ctrl, Shift, Alt, Win.
+const CANONICAL_MODIFIERS: [Modifier; 4] = [
+    Modifier::Ctrl,
+    Modifier::Shift,
+    Modifier::Alt,
+    Modifier::Win,
+];
+
 impl HotkeySpec {
     /// Метка вида `Ctrl+Shift+F12` — для подсказок в GUI.
     pub fn label(&self) -> String {
         crate::config::hotkey_label(&self.modifiers, self.key)
+    }
+
+    /// Каноническая запись: модификаторы в порядке Ctrl, Shift, Alt, Win.
+    /// `Alt+Ctrl+K` → `Ctrl+Alt+K`, `Win+Shift+Ctrl+A` → `Ctrl+Shift+Win+A`.
+    pub fn canonical_label(&self) -> String {
+        let ordered: Vec<Modifier> = CANONICAL_MODIFIERS
+            .iter()
+            .copied()
+            .filter(|m| self.modifiers.contains(m))
+            .collect();
+        crate::config::hotkey_label(&ordered, self.key)
     }
 
     /// Виртуальные коды модификаторов (Windows) — для проверки в хуке.
@@ -109,6 +128,12 @@ fn key_from_name(name: &str) -> Option<HotkeyKey> {
         "end" => Some(HotkeyKey::End),
         "pageup" | "page_up" => Some(HotkeyKey::PageUp),
         "pagedown" | "page_down" => Some(HotkeyKey::PageDown),
+        "insert" | "ins" => Some(HotkeyKey::Insert),
+        "printscreen" | "print_screen" | "prtsc" | "prtscn" | "snapshot" => {
+            Some(HotkeyKey::PrintScreen)
+        }
+        "pause" => Some(HotkeyKey::Pause),
+        "capslock" | "caps_lock" | "caps" => Some(HotkeyKey::CapsLock),
         "f1" => Some(HotkeyKey::F1),
         "f2" => Some(HotkeyKey::F2),
         "f3" => Some(HotkeyKey::F3),
@@ -140,6 +165,100 @@ fn key_from_name(name: &str) -> Option<HotkeyKey> {
             None
         }
     }
+}
+
+/// VK модификатора: общий код + левый/правый (Win: 0x5B/0x5C).
+fn modifier_vks(modifier: Modifier) -> &'static [u32] {
+    match modifier {
+        Modifier::Ctrl => &[0x11, 0xA2, 0xA3],
+        Modifier::Shift => &[0x10, 0xA0, 0xA1],
+        Modifier::Alt => &[0x12, 0xA4, 0xA5],
+        Modifier::Win => &[0x5B, 0x5C],
+    }
+}
+
+fn modifier_down(modifier: Modifier, is_down: &dyn Fn(u32) -> bool) -> bool {
+    modifier_vks(modifier).iter().any(|vk| is_down(*vk))
+}
+
+/// Все требуемые модификаторы зажаты и нет ни одного лишнего.
+/// Сам триггерный ключ проверяет вызывающий код (`spec.key.vk()`).
+pub fn modifiers_match(spec: &HotkeySpec, is_down: &dyn Fn(u32) -> bool) -> bool {
+    Modifier::ALL
+        .iter()
+        .all(|m| modifier_down(*m, is_down) == spec.modifiers.contains(m))
+}
+
+/// Зажат ли хотя бы один из Ctrl/Shift/Alt/Win (любой стороны).
+pub fn any_modifier_down(is_down: &dyn Fn(u32) -> bool) -> bool {
+    Modifier::ALL.iter().any(|m| modifier_down(*m, is_down))
+}
+
+/// Клавиши, допустимые без модификаторов.
+const SAFE_BARE_KEYS: [HotkeyKey; 4] = [
+    HotkeyKey::Insert,
+    HotkeyKey::PrintScreen,
+    HotkeyKey::Pause,
+    HotkeyKey::CapsLock,
+];
+
+fn is_function_key(key: HotkeyKey) -> bool {
+    matches!(
+        key,
+        HotkeyKey::F1
+            | HotkeyKey::F2
+            | HotkeyKey::F3
+            | HotkeyKey::F4
+            | HotkeyKey::F5
+            | HotkeyKey::F6
+            | HotkeyKey::F7
+            | HotkeyKey::F8
+            | HotkeyKey::F9
+            | HotkeyKey::F10
+            | HotkeyKey::F11
+            | HotkeyKey::F12
+    )
+}
+
+/// Сочетания, зарезервированные Windows (хук их не перехватит/не должен).
+pub fn is_reserved_combo(spec: &HotkeySpec) -> bool {
+    let exact = |set: &[Modifier]| {
+        spec.modifiers.len() == set.len() && set.iter().all(|m| spec.modifiers.contains(m))
+    };
+    (exact(&[Modifier::Ctrl, Modifier::Alt]) && spec.key == HotkeyKey::Delete)
+        || (exact(&[Modifier::Win]) && spec.key == HotkeyKey::L)
+        || (exact(&[Modifier::Ctrl, Modifier::Shift]) && spec.key == HotkeyKey::Escape)
+}
+
+/// Часто используемые сочетания — только предупреждение в GUI.
+pub fn is_common_combo(spec: &HotkeySpec) -> bool {
+    let only = |modifier: Modifier| spec.modifiers.len() == 1 && spec.modifiers[0] == modifier;
+    (only(Modifier::Ctrl)
+        && matches!(
+            spec.key,
+            HotkeyKey::C | HotkeyKey::V | HotkeyKey::X | HotkeyKey::Z | HotkeyKey::A
+        ))
+        || (only(Modifier::Alt) && matches!(spec.key, HotkeyKey::Tab | HotkeyKey::F4))
+}
+
+/// Проверка правил дополнительного сочетания (без дублей и toggle).
+pub fn validate_extra_trigger(spec: &HotkeySpec) -> Result<(), String> {
+    if is_reserved_combo(spec) {
+        return Err("сочетание зарезервировано Windows (Ctrl+Alt+Del, Win+L, Ctrl+Shift+Esc)".to_string());
+    }
+    if is_function_key(spec.key) {
+        return Err("клавиши F1–F12 настраиваются в основной сетке".to_string());
+    }
+    if spec.modifiers.contains(&Modifier::Ctrl)
+        || spec.modifiers.contains(&Modifier::Alt)
+        || spec.modifiers.contains(&Modifier::Win)
+    {
+        return Ok(());
+    }
+    if spec.modifiers.is_empty() && SAFE_BARE_KEYS.contains(&spec.key) {
+        return Ok(());
+    }
+    Err("сочетание должно содержать Ctrl, Alt или Win (без модификаторов допустимы только Insert, PrintScreen, Pause и CapsLock)".to_string())
 }
 
 #[cfg(test)]
@@ -195,5 +314,147 @@ mod tests {
         let spec = parse_hotkey("Ctrl+Shift+F12").unwrap();
         assert_eq!(spec.modifier_vks(), vec![0x11, 0x10]);
         assert_eq!(spec.key.vk(), 0x7B);
+    }
+
+    #[test]
+    fn parses_new_key_aliases() {
+        assert_eq!(parse_hotkey("Insert").unwrap().key, HotkeyKey::Insert);
+        assert_eq!(parse_hotkey("ins").unwrap().key, HotkeyKey::Insert);
+        assert_eq!(
+            parse_hotkey("PrintScreen").unwrap().key,
+            HotkeyKey::PrintScreen
+        );
+        assert_eq!(
+            parse_hotkey("print_screen").unwrap().key,
+            HotkeyKey::PrintScreen
+        );
+        assert_eq!(parse_hotkey("prtsc").unwrap().key, HotkeyKey::PrintScreen);
+        assert_eq!(parse_hotkey("prtscn").unwrap().key, HotkeyKey::PrintScreen);
+        assert_eq!(
+            parse_hotkey("snapshot").unwrap().key,
+            HotkeyKey::PrintScreen
+        );
+        assert_eq!(parse_hotkey("Pause").unwrap().key, HotkeyKey::Pause);
+        assert_eq!(parse_hotkey("CapsLock").unwrap().key, HotkeyKey::CapsLock);
+        assert_eq!(
+            parse_hotkey("caps_lock").unwrap().key,
+            HotkeyKey::CapsLock
+        );
+        assert_eq!(parse_hotkey("caps").unwrap().key, HotkeyKey::CapsLock);
+
+        assert_eq!(
+            parse_hotkey("alt+ctrl+k").unwrap().canonical_label(),
+            "Ctrl+Alt+K"
+        );
+        assert_eq!(
+            parse_hotkey("win+shift+ctrl+a").unwrap().canonical_label(),
+            "Ctrl+Shift+Win+A"
+        );
+    }
+
+    #[test]
+    fn modifiers_match_requires_exact_modifiers() {
+        let spec = parse_hotkey("Ctrl+Alt+K").unwrap();
+        let ctrl_alt = |vk: u32| matches!(vk, 0x11 | 0xA2 | 0xA3 | 0x12 | 0xA4 | 0xA5);
+        assert!(modifiers_match(&spec, &ctrl_alt));
+        let ctrl_only = |vk: u32| matches!(vk, 0x11 | 0xA2 | 0xA3);
+        assert!(!modifiers_match(&spec, &ctrl_only));
+        let ctrl_alt_shift = |vk: u32| {
+            matches!(vk, 0x11 | 0xA2 | 0xA3 | 0x12 | 0xA4 | 0xA5 | 0x10 | 0xA0 | 0xA1)
+        };
+        assert!(!modifiers_match(&spec, &ctrl_alt_shift));
+
+        // Правый Win (0x5C) засчитывается как Win.
+        let win_spec = parse_hotkey("Win+K").unwrap();
+        let right_win = |vk: u32| vk == 0x5C;
+        assert!(modifiers_match(&win_spec, &right_win));
+        // Для спеки без Win зажатый 0x5C — «лишний» модификатор.
+        let no_win_spec = parse_hotkey("Ctrl+K").unwrap();
+        let ctrl_and_right_win = |vk: u32| vk == 0x11 || vk == 0x5C;
+        assert!(!modifiers_match(&no_win_spec, &ctrl_and_right_win));
+
+        // Одиночный Insert: true при пустых модификаторах, false при зажатом Shift.
+        let bare = parse_hotkey("Insert").unwrap();
+        let nothing = |_vk: u32| false;
+        assert!(modifiers_match(&bare, &nothing));
+        let shift_down = |vk: u32| vk == 0x10;
+        assert!(!modifiers_match(&bare, &shift_down));
+    }
+
+    #[test]
+    fn any_modifier_down_checks_all_sides() {
+        let nothing = |_vk: u32| false;
+        assert!(!any_modifier_down(&nothing));
+        for vk in [0x11, 0xA2, 0xA3, 0x10, 0xA0, 0xA1, 0x12, 0xA4, 0xA5, 0x5B, 0x5C] {
+            let down = move |q: u32| q == vk;
+            assert!(
+                any_modifier_down(&down),
+                "VK {vk:#04X} должен считаться модификатором"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_extra_trigger_enforces_rules() {
+        for combo in [
+            "Ctrl+Alt+K",
+            "Ctrl+Shift+Insert",
+            "Ctrl+Win+Left",
+            "Insert",
+            "PrintScreen",
+            "Pause",
+            "CapsLock",
+        ] {
+            let spec = parse_hotkey(combo).unwrap();
+            assert!(
+                validate_extra_trigger(&spec).is_ok(),
+                "{combo} должно быть разрешено"
+            );
+        }
+
+        let cases = [
+            ("A", "должно содержать"),
+            ("Shift+A", "должно содержать"),
+            ("Shift+Insert", "должно содержать"),
+            ("Tab", "должно содержать"),
+            ("F5", "настраиваются в основной сетке"),
+            ("Ctrl+F5", "настраиваются в основной сетке"),
+            ("Ctrl+Alt+Del", "зарезервировано Windows"),
+            ("Win+L", "зарезервировано Windows"),
+            ("Ctrl+Shift+Esc", "зарезервировано Windows"),
+        ];
+        for (combo, phrase) in cases {
+            let spec = parse_hotkey(combo).unwrap();
+            let err = validate_extra_trigger(&spec).unwrap_err();
+            assert!(err.contains(phrase), "{combo}: {err}");
+        }
+    }
+
+    #[test]
+    fn common_combos_are_warnings_not_errors() {
+        for combo in ["Ctrl+C", "Ctrl+V", "Ctrl+X", "Ctrl+Z", "Ctrl+A", "Alt+Tab", "Alt+F4"] {
+            let spec = parse_hotkey(combo).unwrap();
+            assert!(
+                is_common_combo(&spec),
+                "{combo} должно считаться частым сочетанием"
+            );
+        }
+        // Ok только для нетронутых правилами триггера сочетаний: Alt+F4
+        // содержит F4 и отклоняется правилом «клавиши F1–F12 настраиваются
+        // в основной сетке».
+        for combo in ["Ctrl+C", "Alt+Tab"] {
+            let spec = parse_hotkey(combo).unwrap();
+            assert!(
+                validate_extra_trigger(&spec).is_ok(),
+                "{combo} не должно быть ошибкой"
+            );
+        }
+        for combo in ["Ctrl+Alt+K", "Ctrl+Shift+C", "Ctrl+Alt+Tab"] {
+            let spec = parse_hotkey(combo).unwrap();
+            assert!(
+                !is_common_combo(&spec),
+                "{combo} не должно считаться частым сочетанием"
+            );
+        }
     }
 }

@@ -160,6 +160,15 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
             }
             LRESULT(1)
         }
+        RawDecision::Extra { keys } => {
+            // Нажатое обработано: подавляем, чтобы активное окно не сработало
+            // по собственному сочетанию.
+            log::debug!("{keys}: нажатие подавлено, активное окно его не получит");
+            if context.sender.send(HookEvent::Extra { keys }).is_err() {
+                log::error!("рабочий поток обработки завершился, перехват остановлен");
+            }
+            LRESULT(1)
+        }
         RawDecision::Expand {
             backspaces,
             text,

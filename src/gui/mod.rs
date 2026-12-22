@@ -11,10 +11,10 @@ mod settings;
 
 use eframe::egui;
 
-use crate::config::{Config, KeyId, LoadOutcome};
+use crate::config::{Config, ExtraRemapping, KeyId, LoadOutcome, Remapping};
 use crate::ui_style::{
-    apply_theme, card, keycap, muted, primary_button, semibold, success_label, tokens,
-    warning_label,
+    apply_theme, card, hint, keycap, muted, primary_button, remapping_badge, semibold,
+    success_label, tokens, warning_label,
 };
 
 /// Активная вкладка центральной панели.
@@ -61,6 +61,13 @@ impl Tab {
     }
 }
 
+/// Что выбрано в списке слева: клавиша F1–F12 или строка extra_remappings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Target {
+    Key(KeyId),
+    Extra(usize),
+}
+
 /// Удаление, ожидающее подтверждения пользователя.
 #[allow(dead_code)] // Key: «Очистить» в редакторе не подтверждаем — отменяется Ctrl+Z
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,13 +76,27 @@ enum PendingDelete {
     Hotstring(usize),
     Target(usize),
     Excluded(usize),
+    Extra(usize),
+}
+
+/// Обрезает длинную подпись с многоточием (для узкой боковой панели).
+fn ellipsize(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max {
+        text.to_string()
+    } else {
+        format!("{}…", text.chars().take(max.saturating_sub(1)).collect::<String>())
+    }
 }
 
 /// Состояние GUI-приложения.
 struct AppState {
     config: Config,
-    selected_key: Option<KeyId>,
+    selected: Option<Target>,
     drafts: Vec<Option<keys::KeyDraft>>,
+    /// Черновики действий дополнительных сочетаний — параллельно
+    /// `config.extra_remappings`.
+    extra_drafts: Vec<Option<keys::KeyDraft>>,
     status: Option<(bool, String)>,
     autostart: bool,
     confirm_close: bool,
@@ -105,10 +126,12 @@ struct AppState {
 impl AppState {
     fn new(config: Config) -> Self {
         let saved_config = serde_json::to_string(&config).unwrap_or_default();
+        let extra_drafts = vec![None; config.extra_remappings.len()];
         Self {
             config,
-            selected_key: None,
+            selected: None,
             drafts: vec![None; KeyId::ALL.len()],
+            extra_drafts,
             status: None,
             autostart: crate::autostart::is_registered().unwrap_or(false),
             confirm_close: false,
@@ -141,6 +164,19 @@ impl AppState {
         for (index, key) in KeyId::ALL.iter().enumerate() {
             if let Some(draft) = &self.drafts[index] {
                 let derived = keys::KeyDraft::from_remapping(self.config.remappings.get(key));
+                if *draft != derived {
+                    return true;
+                }
+            }
+        }
+        for (index, draft) in self.extra_drafts.iter().enumerate() {
+            if let Some(draft) = draft {
+                let derived = keys::KeyDraft::from_remapping(
+                    self.config
+                        .extra_remappings
+                        .get(index)
+                        .map(|extra| &extra.remapping),
+                );
                 if *draft != derived {
                     return true;
                 }
@@ -185,6 +221,48 @@ impl AppState {
         }
     }
 
+    fn extra_draft_mut(&mut self, index: usize) -> &mut keys::KeyDraft {
+        self.extra_drafts.resize(self.config.extra_remappings.len(), None);
+        self.extra_drafts[index]
+            .get_or_insert_with(|| {
+                keys::KeyDraft::from_remapping(Some(&self.config.extra_remappings[index].remapping))
+            })
+    }
+
+    /// Применяет черновик дополнительного сочетания к конфигурации —
+    /// зеркало [`AppState::apply_draft`]. Пустое действие заменяется
+    /// заглушкой, чтобы черновик и конфиг совпадали.
+    fn apply_extra_draft(&mut self, index: usize) {
+        if index >= self.config.extra_remappings.len() {
+            return;
+        }
+        if let Some(draft) = self.extra_drafts.get_mut(index).and_then(|slot| slot.as_mut()) {
+            draft.normalize();
+        }
+        let remapping = self
+            .extra_drafts
+            .get(index)
+            .and_then(|slot| slot.as_ref())
+            .and_then(keys::KeyDraft::to_remapping);
+        let remapping = match remapping {
+            Some(remapping) => remapping,
+            None => {
+                let placeholder = Remapping::Text {
+                    value: String::new(),
+                };
+                if let Some(slot) = self.extra_drafts.get_mut(index) {
+                    *slot = Some(keys::KeyDraft::from_remapping(Some(&placeholder)));
+                }
+                placeholder
+            }
+        };
+        // В историю кладём конфиг только если действие действительно меняется.
+        if self.config.extra_remappings[index].remapping != remapping {
+            self.push_history();
+            self.config.extra_remappings[index].remapping = remapping;
+        }
+    }
+
     /// Кладёт текущую конфигурацию в историю (не более 50 записей).
     fn push_history(&mut self) {
         // Обычная запись истории разрывает серию склейки.
@@ -224,6 +302,8 @@ impl AppState {
         self.history_coalesce = None;
         self.config = config;
         self.drafts = vec![None; KeyId::ALL.len()];
+        self.extra_drafts = vec![None; self.config.extra_remappings.len()];
+        self.drop_stale_extra_selection();
         self.set_status((true, "Отменено последнее изменение".to_string()));
     }
 
@@ -240,7 +320,20 @@ impl AppState {
         self.history_coalesce = None;
         self.config = config;
         self.drafts = vec![None; KeyId::ALL.len()];
+        self.extra_drafts = vec![None; self.config.extra_remappings.len()];
+        self.drop_stale_extra_selection();
         self.set_status((true, "Изменение повторено".to_string()));
+    }
+
+    /// Сбрасывает выбор строки дополнительного сочетания, если она исчезла
+    /// из конфигурации (индексы могли сдвинуться).
+    fn drop_stale_extra_selection(&mut self) {
+        if matches!(
+            self.selected,
+            Some(Target::Extra(index)) if index >= self.config.extra_remappings.len()
+        ) {
+            self.selected = None;
+        }
     }
 
     fn push_redo(&mut self) {
@@ -265,6 +358,15 @@ impl AppState {
             .chain(self.config.excluded_processes.iter_mut())
         {
             filter.normalize();
+        }
+        // Пустые заготовки дополнительных сочетаний молча отбрасываем,
+        // сочетания записываются канонически. При ошибке валидации конфиг
+        // уже нормализован — это допустимо (как с `hotstrings.retain`).
+        normalize_extra_rows(&mut self.config.extra_remappings);
+        self.extra_drafts = vec![None; self.config.extra_remappings.len()];
+        if matches!(self.selected, Some(Target::Extra(_))) {
+            // Индексы строк могли сдвинуться — выбор больше не актуален.
+            self.selected = None;
         }
         // Показываем все проблемы сразу (до 10 строк), а не одну первую.
         let issues = self.config.validate_all();
@@ -298,6 +400,23 @@ impl AppState {
 
 /// Максимальный размер истории отмены (Ctrl+Z).
 const HISTORY_LIMIT: usize = 50;
+
+/// Убирает пустые заготовки и приводит сочетания к канонической записи.
+/// Строки с непустым сочетанием или непустым действием остаются для
+/// валидации.
+pub(super) fn normalize_extra_rows(extras: &mut Vec<ExtraRemapping>) {
+    extras.retain(|extra| {
+        !(extra.keys.trim().is_empty()
+            && matches!(&extra.remapping, Remapping::Text { value } if value.trim().is_empty()))
+    });
+    for extra in extras.iter_mut() {
+        let trimmed = extra.keys.trim().to_string();
+        extra.keys = match crate::hotkey::parse_hotkey(&trimmed) {
+            Ok(spec) => spec.canonical_label(),
+            Err(_) => trimmed,
+        };
+    }
+}
 
 /// Запускает GUI-окно настройки.
 pub fn run(config: Config, config_path: std::path::PathBuf) -> eframe::Result<()> {
@@ -365,6 +484,16 @@ struct GuiApp {
     check_receiver: String,
     /// Текст для проверки автозамены на вкладке «Проверка».
     check_hotstring_input: String,
+    /// Файл импорта, ожидающий подтверждения в окне предпросмотра.
+    pending_import: Option<PendingImport>,
+}
+
+/// Импортируемая конфигурация до подтверждения пользователем.
+struct PendingImport {
+    path: std::path::PathBuf,
+    config: Config,
+    /// Версия схемы из сырого JSON файла (`None` — не указана).
+    source_version: Option<u64>,
 }
 
 impl GuiApp {
@@ -386,6 +515,7 @@ impl GuiApp {
             last_title: String::new(),
             check_receiver: String::new(),
             check_hotstring_input: String::new(),
+            pending_import: None,
         }
     }
 
@@ -451,7 +581,8 @@ impl GuiApp {
     fn load_config(&mut self, config: Config, name: Option<String>, status: String) {
         self.state.config = config;
         self.state.drafts = vec![None; KeyId::ALL.len()];
-        self.state.selected_key = None;
+        self.state.extra_drafts = vec![None; self.state.config.extra_remappings.len()];
+        self.state.selected = None;
         self.state.saved_config = serde_json::to_string(&self.state.config).unwrap_or_default();
         self.state.history.clear();
         self.state.redo.clear();
@@ -483,7 +614,8 @@ impl GuiApp {
             } else {
                 "Имя нового профиля:"
             });
-            ui.add(egui::TextEdit::singleline(&mut buffer).hint_text("например: game"));
+            ui.add(egui::TextEdit::singleline(&mut buffer));
+            hint(ui, "Например: game");
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if primary_button(ui, if save_as { "Сохранить" } else { "Создать" }).clicked() {
@@ -586,8 +718,9 @@ impl GuiApp {
         }
     }
 
-    /// Импортирует конфигурацию из выбранного файла, заменяя текущую.
-    fn import_from_dialog(&mut self, ctx: &egui::Context) {
+    /// Читает конфигурацию из выбранного файла и открывает окно подтверждения;
+    /// замена в памяти происходит только по кнопке «Импортировать».
+    fn import_from_dialog(&mut self) {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("Конфигурация KeyRemapper", &["json"])
             .pick_file()
@@ -603,7 +736,10 @@ impl GuiApp {
             }
         };
         let raw = raw.trim_start_matches('\u{FEFF}');
-        let parsed = match serde_json::from_str::<Config>(raw) {
+        let source_version = serde_json::from_str::<serde_json::Value>(raw)
+            .ok()
+            .and_then(|v| v.get("version").and_then(|v| v.as_u64()));
+        let parsed = match Config::from_json_str(raw) {
             Ok(config) => config,
             Err(err) => {
                 self.state
@@ -616,15 +752,67 @@ impl GuiApp {
                 .set_status((false, format!("Не импортировано: {err:#}")));
             return;
         }
-        self.state.push_history();
-        self.state.config = parsed;
-        self.state.drafts = vec![None; KeyId::ALL.len()];
-        self.state.selected_key = None;
-        // В импортированном конфиге может быть другая тема — применяем сразу.
-        let dark = crate::theme::resolve(self.state.config.settings.theme) == Some(true);
-        apply_theme(ctx, dark);
-        self.state
-            .set_status((true, format!("Импортировано: {}", path.display())));
+        self.pending_import = Some(PendingImport {
+            path,
+            config: parsed,
+            source_version,
+        });
+    }
+
+    /// Диалог подтверждения импорта с предпросмотром содержимого файла.
+    pub(super) fn draw_import_confirmation(&mut self, ctx: &egui::Context) {
+        let Some(pending) = &self.pending_import else {
+            return;
+        };
+        let path_display = pending.path.display().to_string();
+        let lines = import_preview_lines(&pending.config, pending.source_version);
+        let mut decision: Option<bool> = None;
+
+        egui::Window::new("Импорт конфигурации")
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(format!("Файл: {path_display}"));
+                ui.add_space(6.0);
+                for line in &lines {
+                    ui.label(line);
+                }
+                ui.add_space(6.0);
+                hint(
+                    ui,
+                    "Текущая конфигурация будет заменена в памяти. Сохранение запишет её на диск; отменить замену можно через Ctrl+Z.",
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if primary_button(ui, "Импортировать").clicked() {
+                        decision = Some(true);
+                    }
+                    if ui.button("Отмена").clicked() {
+                        decision = Some(false);
+                    }
+                });
+            });
+
+        match decision {
+            None => {}
+            Some(false) => self.pending_import = None,
+            Some(true) => {
+                let Some(pending) = self.pending_import.take() else {
+                    return;
+                };
+                self.state.push_history();
+                self.state.config = pending.config;
+                self.state.drafts = vec![None; KeyId::ALL.len()];
+                self.state.extra_drafts = vec![None; self.state.config.extra_remappings.len()];
+                self.state.selected = None;
+                // В импортированном конфиге может быть другая тема.
+                let dark = crate::theme::resolve(self.state.config.settings.theme) == Some(true);
+                apply_theme(ctx, dark);
+                self.dark = dark;
+                self.state
+                    .set_status((true, format!("Импортировано: {}", pending.path.display())));
+            }
+        }
     }
 }
 
@@ -669,6 +857,41 @@ fn spawn_interception(
     Ok(())
 }
 
+/// Строки предпросмотра импорта: файл, версия, счётчики разделов.
+pub(super) fn import_preview_lines(config: &Config, source_version: Option<u64>) -> Vec<String> {
+    let version_line = match source_version {
+        Some(1) => "Версия схемы в файле: 1 — будет обновлена до 2 при сохранении.".to_string(),
+        Some(v) => format!("Версия схемы: {v}"),
+        None => "Версия схемы: не указана".to_string(),
+    };
+    vec![
+        version_line,
+        format!("Назначений F1–F12: {}", config.remappings.len()),
+        format!("Дополнительных сочетаний: {}", config.extra_remappings.len()),
+        format!("Автозамен: {}", config.hotstrings.len()),
+        format!("Целевых процессов: {}", config.target_processes.len()),
+        format!("Исключённых процессов: {}", config.excluded_processes.len()),
+        format!(
+            "Правил профилей: {}",
+            config.settings.profile_rules.len()
+        ),
+    ]
+}
+
+/// Следующий масштаб интерфейса по Ctrl+= / Ctrl+- / Ctrl+0.
+/// Диапазон 0.8–1.6, шаг 0.1, сброс — 1.0.
+pub(super) fn next_zoom(current: f32, zoom_in: bool, zoom_out: bool, reset: bool) -> f32 {
+    if zoom_in {
+        (current + 0.1).clamp(0.8, 1.6)
+    } else if zoom_out {
+        (current - 0.1).clamp(0.8, 1.6)
+    } else if reset {
+        1.0
+    } else {
+        current
+    }
+}
+
 impl eframe::App for GuiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Ctrl+S — быстрое сохранение.
@@ -700,14 +923,7 @@ impl eframe::App for GuiApp {
             )
         });
         if command && (equals || minus || zero) {
-            let current = ctx.zoom_factor();
-            let next = if equals {
-                (current + 0.1).clamp(0.8, 1.6)
-            } else if minus {
-                (current - 0.1).clamp(0.8, 1.6)
-            } else {
-                1.0
-            };
+            let next = next_zoom(ctx.zoom_factor(), equals, minus, zero);
             ctx.set_zoom_factor(next);
             ctx.request_repaint();
         }
@@ -822,7 +1038,7 @@ impl eframe::App for GuiApp {
                         self.export_current();
                     }
                     if ui.button("Импорт…").clicked() {
-                        self.import_from_dialog(ctx);
+                        self.import_from_dialog();
                     }
                 });
             });
@@ -856,27 +1072,115 @@ impl eframe::App for GuiApp {
                     ui.heading("Клавиши");
                     ui.add_space(4.0);
 
-                    let previous = self.state.selected_key;
+                    let previous = self.state.selected;
                     let mut selection = previous;
+                    let mut add_pressed = false;
 
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         for key in KeyId::ALL {
                             let remapping = self.state.config.remappings.get(&key);
-                            if keycap(ui, key, remapping, selection == Some(key)).clicked() {
-                                selection = Some(key);
+                            if keycap(
+                                ui,
+                                key,
+                                remapping,
+                                selection == Some(Target::Key(key)),
+                            )
+                            .clicked()
+                            {
+                                selection = Some(Target::Key(key));
                             }
+                        }
+
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                        ui.strong("Другие клавиши");
+                        ui.add_space(4.0);
+
+                        let total = self.state.config.extra_remappings.len();
+                        for index in 0..total {
+                            // Подписи готовим заранее: внутри замыканий —
+                            // только готовые значения, без заимствований
+                            // конфигурации.
+                            let extra = &self.state.config.extra_remappings[index];
+                            let label = if extra.keys.trim().is_empty() {
+                                "Новое сочетание".to_string()
+                            } else {
+                                extra.keys.clone()
+                            };
+                            let badge = remapping_badge(&extra.remapping);
+                            let selected_row = selection == Some(Target::Extra(index));
+                            let display_label = ellipsize(&label, 15);
+                            let display_badge = ellipsize(&badge, 24);
+                            ui.push_id(index, |ui| {
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .selectable_label(
+                                            selected_row,
+                                            egui::RichText::new(display_label).strong(),
+                                        )
+                                        .on_hover_text(format!("{label} · {badge}"))
+                                        .clicked()
+                                    {
+                                        selection = Some(Target::Extra(index));
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .button("✕")
+                                                .on_hover_text("Удалить сочетание")
+                                                .clicked()
+                                            {
+                                                self.state
+                                                    .pending_delete = Some(PendingDelete::Extra(index));
+                                            }
+                                        },
+                                    );
+                                });
+                                muted(ui, display_badge);
+                            });
+                        }
+
+                        ui.add_space(6.0);
+                        if ui.button("Добавить сочетание").clicked() {
+                            add_pressed = true;
                         }
                     });
 
-                    // При смене клавиши черновик предыдущей применяется, иначе
-                    // введённый текст потерялся бы при переходе к другой клавише.
-                    if selection != previous {
-                        if let Some(key) = previous {
-                            self.state.apply_draft(key);
+                    // При добавлении строки черновик предыдущего выбора
+                    // применяется до структурных изменений.
+                    let mut next_selection = selection;
+                    if add_pressed {
+                        match previous {
+                            Some(Target::Key(key)) => self.state.apply_draft(key),
+                            Some(Target::Extra(index)) => self.state.apply_extra_draft(index),
+                            None => {}
+                        }
+                        self.state.push_history();
+                        let new_index = self.state.config.extra_remappings.len();
+                        self.state.config.extra_remappings.push(ExtraRemapping {
+                            keys: String::new(),
+                            remapping: Remapping::Text {
+                                value: String::new(),
+                            },
+                        });
+                        self.state.extra_drafts.push(None);
+                        next_selection = Some(Target::Extra(new_index));
+                    }
+
+                    // При смене выбора черновик предыдущего применяется, иначе
+                    // введённый текст потерялся бы при переходе к другому
+                    // элементу списка.
+                    if next_selection != previous {
+                        match previous {
+                            Some(Target::Key(key)) => self.state.apply_draft(key),
+                            Some(Target::Extra(index)) => self.state.apply_extra_draft(index),
+                            None => {}
                         }
                     }
 
-                    self.state.selected_key = selection;
+                    self.state.selected = next_selection;
                 });
         }
 
@@ -929,6 +1233,9 @@ impl eframe::App for GuiApp {
         }
         if self.processes_picker_open {
             self.draw_process_picker(ctx);
+        }
+        if self.pending_import.is_some() {
+            self.draw_import_confirmation(ctx);
         }
         if self.state.pending_delete.is_some() {
             self.draw_delete_confirmation(ctx);
@@ -1040,6 +1347,14 @@ impl GuiApp {
                 .get(*index)
                 .map(|filter| format!("исключение процесса «{}»?", filter.describe()))
                 .unwrap_or_else(|| "исключение процесса?".to_string()),
+            PendingDelete::Extra(index) => self
+                .state
+                .config
+                .extra_remappings
+                .get(*index)
+                .filter(|extra| !extra.keys.trim().is_empty())
+                .map(|extra| format!("дополнительное сочетание «{}»?", extra.keys))
+                .unwrap_or_else(|| "дополнительное сочетание?".to_string()),
         };
 
         let mut decision: Option<bool> = None;
@@ -1090,6 +1405,25 @@ impl GuiApp {
                             .set_status((true, "Исключение процесса удалено".to_string()));
                     }
                 }
+                PendingDelete::Extra(index) => {
+                    if index < self.state.config.extra_remappings.len() {
+                        self.state.push_history();
+                        self.state.config.extra_remappings.remove(index);
+                        if index < self.state.extra_drafts.len() {
+                            self.state.extra_drafts.remove(index);
+                        }
+                        // Индексы выбранных строк могли сдвинуться.
+                        match self.state.selected {
+                            Some(Target::Extra(i)) if i == index => self.state.selected = None,
+                            Some(Target::Extra(i)) if i > index => {
+                                self.state.selected = Some(Target::Extra(i - 1))
+                            }
+                            _ => {}
+                        }
+                        self.state
+                            .set_status((true, "Дополнительное сочетание удалено".to_string()));
+                    }
+                }
             }
         }
     }
@@ -1098,10 +1432,71 @@ impl GuiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{HotkeyKey, Hotstring, Modifier, Remapping, Step, StepKey, TargetProcess};
+    use crate::config::{
+        ExtraRemapping, HotkeyKey, Hotstring, Modifier, ProfileRule, Remapping, Step, StepKey,
+        TargetProcess,
+    };
     use crate::gui::keys::{ActionType, KeyDraft, StepDraft, StepKind, special_combo_text};
     use crate::gui::processes::{apply_process_edits, shorten_path, ProcessEdit};
     use crate::{datetime, special_chars};
+
+    #[test]
+    fn import_preview_lists_counts_and_version_note() {
+        let mut config = Config::default();
+        config.remappings.insert(
+            KeyId::F1,
+            Remapping::Text { value: "тест".to_string() },
+        );
+        config.extra_remappings.push(ExtraRemapping {
+            keys: "Ctrl+Alt+K".to_string(),
+            remapping: Remapping::Text { value: String::new() },
+        });
+        config.hotstrings.push(Hotstring {
+            trigger: ";а".to_string(),
+            value: "б".to_string(),
+        });
+        config.hotstrings.push(Hotstring {
+            trigger: ";в".to_string(),
+            value: "г".to_string(),
+        });
+        config.target_processes.push(TargetProcess::new("notepad.exe"));
+        config.excluded_processes.push(TargetProcess::new("outlook.exe"));
+        config.settings.profile_rules.push(ProfileRule {
+            process: TargetProcess::new("chrome.exe"),
+            profile: "game".to_string(),
+        });
+
+        let joined = import_preview_lines(&config, Some(1)).join("\n");
+        assert!(joined.contains("Назначений F1–F12: 1"), "{joined}");
+        assert!(joined.contains("Дополнительных сочетаний: 1"), "{joined}");
+        assert!(joined.contains("Автозамен: 2"), "{joined}");
+        assert!(joined.contains("Целевых процессов: 1"), "{joined}");
+        assert!(joined.contains("Исключённых процессов: 1"), "{joined}");
+        assert!(joined.contains("Правил профилей: 1"), "{joined}");
+        assert!(joined.contains("1 — будет обновлена до 2"), "{joined}");
+
+        let joined2 = import_preview_lines(&config, Some(2)).join("\n");
+        assert!(joined2.contains("Версия схемы: 2"), "{joined2}");
+        let joined3 = import_preview_lines(&config, None).join("\n");
+        assert!(joined3.contains("Версия схемы: не указана"), "{joined3}");
+    }
+
+    #[test]
+    fn next_zoom_steps_and_clamps() {
+        assert!((next_zoom(1.0, true, false, false) - 1.1).abs() < 1e-5);
+        assert!((next_zoom(1.5, false, true, false) - 1.4).abs() < 1e-5);
+        assert!((next_zoom(1.6, true, false, false) - 1.6).abs() < 1e-5);
+        assert!((next_zoom(0.8, false, true, false) - 0.8).abs() < 1e-5);
+        assert!((next_zoom(1.0, false, true, false) - 0.9).abs() < 1e-5);
+    }
+
+    #[test]
+    fn next_zoom_resets_and_keeps_without_input() {
+        assert!((next_zoom(1.5, false, false, true) - 1.0).abs() < 1e-5);
+        // reset одновременно с zoom_in — приоритет у увеличения.
+        assert!((next_zoom(1.5, true, false, true) - 1.6).abs() < 1e-5);
+        assert!((next_zoom(1.3, false, false, false) - 1.3).abs() < 1e-5);
+    }
 
     fn text_draft(value: &str) -> KeyDraft {
         KeyDraft {
@@ -1274,7 +1669,7 @@ mod tests {
     #[test]
     fn switch_between_keys_keeps_typed_text() {
         let mut state = AppState::new(Config::default());
-        state.selected_key = Some(KeyId::F1);
+        state.selected = Some(Target::Key(KeyId::F1));
 
         // Пользователь печатает в отредактированной клавише: черновик живёт
         // в AppState между кадрами, а не создаётся заново на каждое нажатие.
@@ -1282,7 +1677,7 @@ mod tests {
 
         // Имитация переключения: черновик F1 применяется до ухода с клавиши.
         state.apply_draft(KeyId::F1);
-        state.selected_key = Some(KeyId::F2);
+        state.selected = Some(Target::Key(KeyId::F2));
 
         assert_eq!(
             state.config.remappings.get(&KeyId::F1),
@@ -1291,6 +1686,90 @@ mod tests {
             })
         );
         assert!(!state.config.remappings.contains_key(&KeyId::F2));
+    }
+
+    #[test]
+    fn normalize_extra_rows_canonicalizes_and_drops_empty() {
+        let mut extras = vec![
+            ExtraRemapping {
+                keys: "Alt+Ctrl+K".to_string(),
+                remapping: Remapping::Text {
+                    value: "a".to_string(),
+                },
+            },
+            // Полностью пустая строка — удаляется.
+            ExtraRemapping {
+                keys: "  ".to_string(),
+                remapping: Remapping::Text {
+                    value: "   ".to_string(),
+                },
+            },
+            // Пустое сочетание, но действие задано — остаётся для валидации.
+            ExtraRemapping {
+                keys: String::new(),
+                remapping: Remapping::Text {
+                    value: "текст".to_string(),
+                },
+            },
+            // Неразбираемое сочетание — остаётся обрезанным (для ошибки валидации).
+            ExtraRemapping {
+                keys: " bad+ ".to_string(),
+                remapping: Remapping::Text {
+                    value: "b".to_string(),
+                },
+            },
+            ExtraRemapping {
+                keys: " ctrl+alt+shift+k ".to_string(),
+                remapping: Remapping::Text {
+                    value: "c".to_string(),
+                },
+            },
+        ];
+        normalize_extra_rows(&mut extras);
+        assert_eq!(extras.len(), 4);
+        assert_eq!(extras[0].keys, "Ctrl+Alt+K");
+        assert_eq!(extras[1].keys, String::new());
+        assert_eq!(extras[2].keys, "bad+");
+        assert_eq!(extras[3].keys, "Ctrl+Shift+Alt+K");
+    }
+
+    #[test]
+    fn extra_draft_applies_and_is_undoable() {
+        let mut config = Config::default();
+        config.extra_remappings.push(ExtraRemapping {
+            keys: "Ctrl+Alt+K".to_string(),
+            remapping: Remapping::Text {
+                value: "исходное".to_string(),
+            },
+        });
+        let mut state = AppState::new(config);
+        assert!(!state.is_dirty());
+
+        {
+            let draft = state.extra_draft_mut(0);
+            draft.action_type = ActionType::Text;
+            draft.text = "привет".to_string();
+        }
+        // Расхождение черновика extra с конфигом — «грязно».
+        assert!(state.is_dirty());
+
+        let history_len = state.history.len();
+        state.apply_extra_draft(0);
+        assert_eq!(
+            state.config.extra_remappings[0].remapping,
+            Remapping::Text {
+                value: "привет".to_string()
+            }
+        );
+        assert!(state.history.len() > history_len, "правка попала в историю");
+
+        state.undo();
+        assert_eq!(
+            state.config.extra_remappings[0].remapping,
+            Remapping::Text {
+                value: "исходное".to_string()
+            }
+        );
     }
 
     #[test]
@@ -1450,7 +1929,7 @@ mod tests {
         assert!(!state.is_dirty());
 
         // Выбор клавиши без правок — не «грязно».
-        state.selected_key = Some(KeyId::F1);
+        state.selected = Some(Target::Key(KeyId::F1));
         state.draft_mut(KeyId::F1);
         assert!(!state.is_dirty());
 

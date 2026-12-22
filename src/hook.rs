@@ -56,6 +56,8 @@ pub enum RawDecision {
     Pass,
     /// Подавить нажатие и обработать клавишу как переназначенную.
     Key(KeyId),
+    /// Дополнительное сочетание: подавить нажатие и выполнить действие.
+    Extra { keys: String },
     /// Автозамена: удалить `backspaces` набранных символов и вставить `text`.
     Expand {
         backspaces: usize,
@@ -68,6 +70,8 @@ pub enum RawDecision {
 pub enum HookEvent {
     /// Нажата клавиша F1-F12 с назначением.
     Key(KeyId),
+    /// Нажато дополнительное сочетание (каноническая запись, например `Ctrl+Alt+K`).
+    Extra { keys: String },
     /// Сработала автозамена: стереть триггер и вставить текст.
     Hotstring {
         backspaces: usize,
@@ -82,6 +86,25 @@ fn vk_to_key_id(vk: u32) -> Option<KeyId> {
         return None;
     }
     KeyId::from_index((vk - VK_F1) as usize)
+}
+
+/// Ищет дополнительное сочетание, срабатывающее по нажатию `vk` при
+/// текущем состоянии модификаторов. Возвращает каноническую запись
+/// сочетания. Некорректные строки пропускаются, порядок — как в конфиге.
+pub fn match_extra(
+    extras: &[crate::config::ExtraRemapping],
+    vk: u32,
+    is_down: &dyn Fn(u32) -> bool,
+) -> Option<String> {
+    for extra in extras {
+        let Ok(spec) = parse_hotkey(&extra.keys) else {
+            continue;
+        };
+        if spec.key.vk() == vk && crate::hotkey::modifiers_match(&spec, is_down) {
+            return Some(spec.canonical_label());
+        }
+    }
+    None
 }
 
 /// Запускает глобальный перехват клавиш и обрабатывает нажатия до выхода.
@@ -513,7 +536,18 @@ fn spawn_profile_watcher(
     });
 }
 
-/// Решение по одному нажатию: F1-F12 (переназначение) и автозамена.
+/// Зажата ли клавиша с виртуальным кодом `vk` прямо сейчас.
+#[cfg(windows)]
+fn is_vk_down(vk: u32) -> bool {
+    const KEY_DOWN_BIT: u16 = 0x8000;
+    unsafe {
+        (windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk as i32) as u16)
+            & KEY_DOWN_BIT != 0
+    }
+}
+
+/// Решение по одному нажатию: дополнительные сочетания, F1-F12
+/// (переназначение) и автозамена.
 #[cfg(windows)]
 fn raw_key_handler(
     raw: RawKeyDown,
@@ -527,6 +561,30 @@ fn raw_key_handler(
         return RawDecision::Pass;
     }
 
+    // Дополнительные сочетания: до F1-F12 и до автозамены. Лок конфига и
+    // мьютекс автозамены не держим во время resolve_extra_action.
+    let matched_extra = {
+        let guard = config.read().unwrap_or_else(|err| err.into_inner());
+        if guard.extra_remappings.is_empty() {
+            None
+        } else {
+            match_extra(&guard.extra_remappings, raw.vk, &is_vk_down)
+        }
+    };
+    if let Some(keys) = matched_extra {
+        {
+            let mut hs = hotstring_state
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            hs.engine.reset();
+        }
+        // Сочетание совпало, но окно не подходит — продолжаем обычную
+        // обработку (в итоге клавиша уйдёт в активное окно).
+        if resolve_extra_action(&keys, config, provider).is_some() {
+            return RawDecision::Extra { keys };
+        }
+    }
+
     let mut hs = hotstring_state
         .lock()
         .unwrap_or_else(|err| err.into_inner());
@@ -535,6 +593,11 @@ fn raw_key_handler(
     if let Some(key) = vk_to_key_id(raw.vk) {
         hs.engine.reset();
         drop(hs);
+        // F-клавиша с зажатым модификатором — команда, а не назначение
+        // (Ctrl+F5, Shift+F2 и т. п. уходят в активное окно).
+        if crate::hotkey::any_modifier_down(&is_vk_down) {
+            return RawDecision::Pass;
+        }
         return match resolve_action(key, config, provider) {
             Some(_) => RawDecision::Key(key),
             None => RawDecision::Pass,
@@ -655,6 +718,57 @@ fn resolve_action(
     Some(remapping)
 }
 
+/// Возвращает назначение дополнительного сочетания, если нажатие должно
+/// быть обработано: сочетание найдено и активное окно подходит под фильтр.
+/// `settings.disabled_keys` к дополнительным сочетаниям не применяется.
+fn resolve_extra_action(
+    keys: &str,
+    config: &RwLock<Config>,
+    provider: &dyn ForegroundProvider,
+) -> Option<Remapping> {
+    let found = {
+        // Защита от отравления блокировки: лучше работать с данными, чем падать.
+        let guard = config.read().unwrap_or_else(|err| err.into_inner());
+        guard
+            .extra_remappings
+            .iter()
+            .find(|extra| {
+                extra.keys == keys
+                    || crate::hotkey::parse_hotkey(&extra.keys)
+                        .map(|spec| spec.canonical_label() == keys)
+                        .unwrap_or(false)
+            })
+            .map(|extra| {
+                (
+                    extra.remapping.clone(),
+                    guard.settings.clone(),
+                    guard.target_processes.clone(),
+                    guard.excluded_processes.clone(),
+                )
+            })
+    };
+    let Some((remapping, settings, filters, excluded)) = found else {
+        log::debug!("{keys}: дополнительное сочетание не найдено");
+        return None;
+    };
+
+    let foreground = match provider.foreground() {
+        Ok(value) => value,
+        Err(err) => {
+            log::error!("{keys}: не удалось определить активное окно: {err:#}");
+            return None;
+        }
+    };
+    log::debug!("{keys}: активное окно — {}", foreground.describe());
+
+    if !crate::hotstring::window_matches(&foreground, &settings, &filters, &excluded) {
+        log::debug!("{keys}: пропущено, активное окно не подходит (фильтр процессов, исключение или своё окно)");
+        return None;
+    }
+
+    Some(remapping)
+}
+
 /// Обработка одного нажатия. Ошибки только логируются, паники не происходит.
 fn handle_keypress(
     key: KeyId,
@@ -677,7 +791,16 @@ fn try_handle_keypress(
     let Some(remapping) = resolve_action(key, config, provider) else {
         return Ok(());
     };
+    execute_remapping(&key.to_string(), &remapping, config, injector)
+}
 
+/// Общий путь выполнения назначения: F1-F12 и дополнительные сочетания.
+fn execute_remapping(
+    label: &str,
+    remapping: &Remapping,
+    config: &RwLock<Config>,
+    injector: &mut Option<TextInjector>,
+) -> Result<()> {
     let settings = snapshot_settings(config);
 
     if !ensure_injector(injector, config) {
@@ -686,11 +809,11 @@ fn try_handle_keypress(
     let injector = injector.as_mut().expect("инжектор создан в ensure_injector");
 
     // %SELECTION%: до вставки копируем выделение и читаем его из буфера.
-    let selection = if template_needs_selection(&remapping) {
+    let selection = if template_needs_selection(remapping) {
         match injector.copy_selection() {
             Ok(text) => Some(text),
             Err(err) => {
-                log::warn!("{key}: не удалось прочитать выделение: {err:#}; %SELECTION% останется пустым");
+                log::warn!("{label}: не удалось прочитать выделение: {err:#}; %SELECTION% останется пустым");
                 None
             }
         }
@@ -698,7 +821,7 @@ fn try_handle_keypress(
         None
     };
 
-    let actions = render_actions_with(&remapping, &settings, selection.as_deref())?;
+    let actions = render_actions_with(remapping, &settings, selection.as_deref())?;
 
     // Пауза перед вставкой: активное окно успевает получить фокус.
     if settings.pre_insert_delay_ms > 0 {
@@ -706,8 +829,25 @@ fn try_handle_keypress(
     }
 
     injector.execute(&actions)?;
-    log::info!("{key}: выполнено — {}", shorten(&describe_actions(&actions), 60));
+    log::info!("{label}: выполнено — {}", shorten(&describe_actions(&actions), 60));
     Ok(())
+}
+
+/// Обработка нажатия дополнительного сочетания. Ошибки только логируются,
+/// паники не происходит.
+fn handle_extra(
+    keys: &str,
+    config: &RwLock<Config>,
+    injector: &mut Option<TextInjector>,
+    provider: &dyn ForegroundProvider,
+) {
+    let result = match resolve_extra_action(keys, config, provider) {
+        Some(remapping) => execute_remapping(keys, &remapping, config, injector),
+        None => Ok(()),
+    };
+    if let Err(err) = result {
+        log::error!("{keys}: {err:#}");
+    }
 }
 
 /// Содержит ли назначение шаблон с `%SELECTION%`.
@@ -838,6 +978,9 @@ fn spawn_worker(
                 HookEvent::Key(key) => {
                     handle_keypress(key, &shared, &mut injector, provider.as_ref());
                 }
+                HookEvent::Extra { keys } => {
+                    handle_extra(&keys, &shared, &mut injector, provider.as_ref());
+                }
                 HookEvent::Hotstring {
                     backspaces,
                     text,
@@ -960,14 +1103,19 @@ fn print_summary(config_path: &Path, config: &Config) {
     } else {
         console::print_line("Назначенные клавиши:");
         for (key, remapping) in &config.remappings {
-            if let Remapping::Sequence { steps } = remapping {
-                console::print_line(&format!("  {key} — последовательность (шагов: {}):", steps.len()));
-                for (i, step) in steps.iter().enumerate() {
-                    console::print_line(&format!("    {}. {}", i + 1, step.describe()));
-                }
-            } else {
-                console::print_line(&format!("  {key} — {}", remapping.describe()));
-            }
+            print_remapping_line(&key.to_string(), remapping);
+        }
+    }
+
+    if config.extra_remappings.is_empty() {
+        console::print_line("Дополнительные сочетания не настроены.");
+    } else {
+        console::print_line("Дополнительные сочетания:");
+        for extra in &config.extra_remappings {
+            let label = parse_hotkey(&extra.keys)
+                .map(|spec| spec.canonical_label())
+                .unwrap_or_else(|_| extra.keys.clone());
+            print_remapping_line(&label, &extra.remapping);
         }
     }
 
@@ -978,6 +1126,19 @@ fn print_summary(config_path: &Path, config: &Config) {
             "Строк автозамены: {} (триггер + разделитель → вставка).",
             config.hotstrings.len()
         ));
+    }
+}
+
+/// Печатает одну строку назначения: последовательность — с шагами,
+/// остальное — одной строкой.
+fn print_remapping_line(label: &str, remapping: &Remapping) {
+    if let Remapping::Sequence { steps } = remapping {
+        console::print_line(&format!("  {label} — последовательность (шагов: {}):", steps.len()));
+        for (i, step) in steps.iter().enumerate() {
+            console::print_line(&format!("    {}. {}", i + 1, step.describe()));
+        }
+    } else {
+        console::print_line(&format!("  {label} — {}", remapping.describe()));
     }
 }
 
@@ -1012,7 +1173,7 @@ fn shorten(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Modifier, StepKey, TargetProcess};
+    use crate::config::{ExtraRemapping, HotkeyKey, Modifier, StepKey, TargetProcess};
 
     #[test]
     fn maps_function_key_codes() {
@@ -1310,5 +1471,181 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(actions[0], Action::Hotkey(_, k) if k == enigo::Key::C));
+    }
+
+    /// Провайдер с фиксированным активным окном для тестов.
+    struct FixedProvider {
+        foreground: ForegroundInfo,
+    }
+
+    impl ForegroundProvider for FixedProvider {
+        fn foreground(&self) -> anyhow::Result<ForegroundInfo> {
+            Ok(self.foreground.clone())
+        }
+        fn running_processes(&self) -> anyhow::Result<Vec<crate::process_info::ProcessEntry>> {
+            Ok(vec![])
+        }
+    }
+
+    /// Зажаты Ctrl+Alt (VK с любой стороны); клавиша не учитывается.
+    fn ctrl_alt_down(vk: u32) -> bool {
+        matches!(vk, 0x11 | 0xA2 | 0xA3 | 0x12 | 0xA4 | 0xA5)
+    }
+
+    #[test]
+    fn match_extra_matches_exact_modifiers() {
+        let extras = vec![ExtraRemapping {
+            keys: "alt+ctrl+k".to_string(),
+            remapping: Remapping::Text {
+                value: "a".to_string(),
+            },
+        }];
+
+        // Зажаты Ctrl+Alt, нажата клавиша K.
+        assert_eq!(
+            match_extra(&extras, HotkeyKey::K.vk(), &ctrl_alt_down).as_deref(),
+            Some("Ctrl+Alt+K")
+        );
+
+        // Дополнительно зажат Shift — модификаторы должны совпадать точно.
+        let ctrl_alt_shift_down = |vk: u32| {
+            ctrl_alt_down(vk) || matches!(vk, 0x10 | 0xA0 | 0xA1)
+        };
+        assert_eq!(
+            match_extra(&extras, HotkeyKey::K.vk(), &ctrl_alt_shift_down),
+            None
+        );
+
+        // Второй строкой вариант с Shift: при зажатом Shift выбирается он.
+        let extras2 = vec![
+            ExtraRemapping {
+                keys: "alt+ctrl+k".to_string(),
+                remapping: Remapping::Text {
+                    value: "a".to_string(),
+                },
+            },
+            ExtraRemapping {
+                keys: "Ctrl+Alt+Shift+K".to_string(),
+                remapping: Remapping::Text {
+                    value: "b".to_string(),
+                },
+            },
+        ];
+        assert_eq!(
+            match_extra(&extras2, HotkeyKey::K.vk(), &ctrl_alt_shift_down).as_deref(),
+            Some("Ctrl+Shift+Alt+K")
+        );
+        // Без Shift по-прежнему выбирается первая строка.
+        assert_eq!(
+            match_extra(&extras2, HotkeyKey::K.vk(), &ctrl_alt_down).as_deref(),
+            Some("Ctrl+Alt+K")
+        );
+
+        // Не хватает Alt — None.
+        let only_ctrl_down = |vk: u32| matches!(vk, 0x11 | 0xA2 | 0xA3);
+        assert_eq!(
+            match_extra(&extras, HotkeyKey::K.vk(), &only_ctrl_down),
+            None
+        );
+
+        // Нажата не клавиша сочетания.
+        assert_eq!(match_extra(&extras, HotkeyKey::J.vk(), &ctrl_alt_down), None);
+    }
+
+    #[test]
+    fn match_extra_skips_invalid_and_respects_order() {
+        let extras = vec![
+            // Неразбираемая строка — пропускается без паники.
+            ExtraRemapping {
+                keys: "bad+".to_string(),
+                remapping: Remapping::Text {
+                    value: "x".to_string(),
+                },
+            },
+            // Дубль сочетания (валидация его отклонит, матчер берёт первый).
+            ExtraRemapping {
+                keys: "Ctrl+Alt+K".to_string(),
+                remapping: Remapping::Text {
+                    value: "a".to_string(),
+                },
+            },
+            ExtraRemapping {
+                keys: "alt+ctrl+k".to_string(),
+                remapping: Remapping::Text {
+                    value: "b".to_string(),
+                },
+            },
+        ];
+        assert_eq!(
+            match_extra(&extras, HotkeyKey::K.vk(), &ctrl_alt_down).as_deref(),
+            Some("Ctrl+Alt+K")
+        );
+    }
+
+    #[test]
+    fn resolve_extra_action_checks_window_and_missing() {
+        let mut config = Config::default();
+        config
+            .target_processes
+            .push(TargetProcess::new("notepad.exe"));
+        config.extra_remappings.push(ExtraRemapping {
+            keys: "Ctrl+Alt+K".to_string(),
+            remapping: Remapping::Text {
+                value: "a".to_string(),
+            },
+        });
+        let config = RwLock::new(config);
+
+        let notepad = FixedProvider {
+            foreground: ForegroundInfo {
+                pid: 100,
+                name: Some("notepad.exe".to_string()),
+                ..ForegroundInfo::default()
+            },
+        };
+        let calc = FixedProvider {
+            foreground: ForegroundInfo {
+                pid: 200,
+                name: Some("calc.exe".to_string()),
+                ..ForegroundInfo::default()
+            },
+        };
+
+        // Окно подходит под фильтр целевых процессов — назначение есть.
+        assert!(matches!(
+            resolve_extra_action("Ctrl+Alt+K", &config, &notepad),
+            Some(Remapping::Text { .. })
+        ));
+
+        // Окно не подходит — None.
+        assert!(resolve_extra_action("Ctrl+Alt+K", &config, &calc).is_none());
+
+        // Неизвестное сочетание — None.
+        assert!(resolve_extra_action("Ctrl+Alt+Z", &config, &notepad).is_none());
+
+        // Без фильтров (глобально) — срабатывает в любом окне; запись в
+        // конфиге другой формы, сравнение по канонической метке.
+        let mut global = Config::default();
+        global.extra_remappings.push(ExtraRemapping {
+            keys: "alt+ctrl+k".to_string(),
+            remapping: Remapping::Text {
+                value: "a".to_string(),
+            },
+        });
+        let global = RwLock::new(global);
+        assert!(resolve_extra_action("Ctrl+Alt+K", &global, &calc).is_some());
+
+        // settings.disabled_keys к дополнительным сочетаниям не применяется.
+        let mut disabled = Config::default();
+        disabled.settings.disabled_keys.push(KeyId::F5);
+        disabled.settings.disabled_keys.push(KeyId::F1);
+        disabled.extra_remappings.push(ExtraRemapping {
+            keys: "Ctrl+Alt+K".to_string(),
+            remapping: Remapping::Text {
+                value: "a".to_string(),
+            },
+        });
+        let disabled = RwLock::new(disabled);
+        assert!(resolve_extra_action("Ctrl+Alt+K", &disabled, &calc).is_some());
     }
 }

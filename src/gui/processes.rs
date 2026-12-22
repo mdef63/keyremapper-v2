@@ -109,8 +109,8 @@ impl super::GuiApp {
             .default_size([560.0, 420.0])
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Поиск:");
-                    ui.add(egui::TextEdit::singleline(&mut search).hint_text("имя или путь"));
+                    ui.label("Поиск (имя или путь):");
+                    ui.add(egui::TextEdit::singleline(&mut search));
                 });
                 ui.separator();
                 match &self.state.processes_cache {
@@ -258,11 +258,10 @@ fn draw_process_list(
                 });
 
                 ui.horizontal(|ui| {
-                    ui.label("Имя:");
+                    ui.label("Имя (например, notepad.exe):");
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut name)
-                                .hint_text("notepad.exe")
                                 .desired_width(180.0),
                         )
                         .changed()
@@ -274,11 +273,10 @@ fn draw_process_list(
                             title_regex: title_regex.clone(),
                         });
                     }
-                    ui.label("Путь:");
+                    ui.label("Путь (необязательно):");
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut path)
-                                .hint_text("необязательно")
                                 .desired_width(180.0),
                         )
                         .changed()
@@ -292,11 +290,9 @@ fn draw_process_list(
                     }
                 });
 
+                ui.label("Заголовок окна (Regex, необязательно):");
                 if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut title_regex)
-                            .hint_text("заголовок окна (Regex, необязательно)"),
-                    )
+                    .add(egui::TextEdit::singleline(&mut title_regex))
                     .changed()
                 {
                     edits.push(ProcessEdit {

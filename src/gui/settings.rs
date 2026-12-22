@@ -121,7 +121,6 @@ impl super::GuiApp {
                 if ui
                     .add(
                         egui::TextEdit::singleline(&mut toggle_hotkey)
-                            .hint_text("например: Ctrl+Shift+F12")
                             .desired_width(220.0),
                     )
                     .changed()
@@ -129,6 +128,7 @@ impl super::GuiApp {
                     self.state.config.settings.toggle_hotkey = toggle_hotkey;
                 }
             });
+            hint(ui, "Например: Ctrl+Shift+F12");
             match parse_hotkey(self.state.config.settings.toggle_hotkey.trim()) {
                 Ok(spec) => {
                     muted(ui, format!("Включение/выключение перехвата: {}", spec.label()));
@@ -181,12 +181,11 @@ impl super::GuiApp {
             hint(ui, "Пауза после нажатия, чтобы окно успело получить фокус (0 = без паузы)");
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label("Формат даты:");
+                ui.label("Формат даты (например, %d.%m.%Y):");
                 let mut date_format = self.state.config.settings.date_format.clone();
                 if ui
                     .add(
                         egui::TextEdit::singleline(&mut date_format)
-                            .hint_text("%d.%m.%Y")
                             .desired_width(220.0),
                     )
                     .changed()
@@ -195,12 +194,11 @@ impl super::GuiApp {
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Формат времени:");
+                ui.label("Формат времени (например, %H:%M):");
                 let mut time_format = self.state.config.settings.time_format.clone();
                 if ui
                     .add(
                         egui::TextEdit::singleline(&mut time_format)
-                            .hint_text("%H:%M")
                             .desired_width(220.0),
                     )
                     .changed()

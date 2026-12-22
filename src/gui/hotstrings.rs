@@ -46,10 +46,9 @@ impl super::GuiApp {
             .collect();
 
         ui.horizontal(|ui| {
-            ui.label("Поиск:");
+            ui.label("Поиск (триггер или значение):");
             ui.add(
                 egui::TextEdit::singleline(&mut hotstring_search)
-                    .hint_text("триггер или значение")
                     .desired_width(160.0),
             );
             muted(ui, format!("Найдено: {} из {}", matched.len(), total));
@@ -107,15 +106,17 @@ impl super::GuiApp {
                         });
                     });
 
+                    hint(ui, "Триггер, например: ;договор");
                     if ui
-                        .add(egui::TextEdit::singleline(&mut trigger).hint_text(";договор"))
+                        .add(egui::TextEdit::singleline(&mut trigger))
                         .changed()
                     {
                         edits.push((index, trigger.clone(), value.clone()));
                     }
 
+                    hint(ui, "Текст, который вставится:");
                     if ui
-                        .add(egui::TextEdit::multiline(&mut value).hint_text("Текст, который вставится"))
+                        .add(egui::TextEdit::multiline(&mut value))
                         .changed()
                     {
                         edits.push((index, trigger.clone(), value.clone()));

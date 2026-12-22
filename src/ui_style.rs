@@ -820,4 +820,50 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn fonts_use_segoeuib_fallback_when_seguisb_missing() {
+        use egui::FontFamily;
+
+        let dir = std::env::temp_dir().join(format!("kr-fonts-bold-fallback-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("segoeui.ttf"), b"dummy-font").unwrap();
+        std::fs::write(dir.join("segoeuib.ttf"), b"dummy-font").unwrap();
+        // seguisb.ttf намеренно отсутствует — должен подхватиться segoeuib.ttf.
+
+        let fonts = build_fonts(Some(&dir));
+        assert!(fonts.font_data.contains_key("segoe_ui_semibold"));
+        assert!(fonts.font_data.contains_key("segoe_ui"));
+        let semibold = fonts
+            .families
+            .get(&FontFamily::Name(SEMIBOLD_FAMILY.into()))
+            .unwrap();
+        assert!(semibold.len() >= 2);
+        assert_eq!(semibold[0], "segoe_ui_semibold");
+        assert_eq!(semibold[1], "segoe_ui");
+        let proportional = fonts.families.get(&FontFamily::Proportional).unwrap();
+        assert_eq!(proportional[0], "segoe_ui");
+
+        // Второй сценарий: только segoeuib.ttf, без segoeui.ttf.
+        let dir2 =
+            std::env::temp_dir().join(format!("kr-fonts-bold-fallback-{}-2", std::process::id()));
+        std::fs::create_dir_all(&dir2).unwrap();
+        std::fs::write(dir2.join("segoeuib.ttf"), b"dummy-font").unwrap();
+
+        let fonts2 = build_fonts(Some(&dir2));
+        assert!(fonts2.font_data.contains_key("segoe_ui_semibold"));
+        let semibold2 = fonts2
+            .families
+            .get(&FontFamily::Name(SEMIBOLD_FAMILY.into()))
+            .unwrap();
+        assert!(!semibold2.is_empty());
+        let proportional2 = fonts2.families.get(&FontFamily::Proportional).unwrap();
+        assert!(
+            !proportional2.contains(&"segoe_ui".to_string()),
+            "без segoeui.ttf пропорциональное семейство должно состоять из встроенных fallback'ов"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
 }

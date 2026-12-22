@@ -8,10 +8,10 @@ use crate::config::{
 use crate::input::Action;
 use crate::ui_style::{
     card, chip, error_label, hint, info_label, keycap, muted, primary_button, section_header,
-    success_label, tokens,
+    success_label, tokens, warning_label,
 };
 use crate::{datetime, special_chars};
-use super::Tab;
+use super::{Tab, Target};
 
 /// Тип действия, выбранное в редакторе. Отделяется от `Remapping`,
 /// чтобы пользователь мог начать настройку до ввода значений.
@@ -439,13 +439,6 @@ fn format_check_actions(actions: &[Action]) -> String {
 
 impl super::GuiApp {
     fn draw_key_editor(&mut self, ui: &mut egui::Ui, key: KeyId) -> Option<PreviewContent> {
-        let mut changed = false;
-        let mut preview: Option<PreviewContent> = None;
-        // Буферы палитры вынесены из AppState: внутри блока черновик занимает
-        // заимствование self.state.
-        let mut special_search = std::mem::take(&mut self.state.special_search);
-        let mut special_code_input = std::mem::take(&mut self.state.special_code_input);
-
         // Чекбокс «Клавиша включена» рисуется до захвата черновика: снятие
         // не удаляет назначение, а лишь добавляет клавишу в `disabled_keys`.
         let mut key_enabled = is_key_enabled(key, &self.state.config.settings.disabled_keys);
@@ -456,9 +449,43 @@ impl super::GuiApp {
         }
         ui.add_space(4.0);
 
-        {
-            let draft = self.state.draft_mut(key);
+        // Черновик клонируется из состояния: общий редактор получает его
+        // отдельным параметром и не конфликтует с заимствованием self.state.
+        let mut draft = self.state.draft_mut(key).clone();
+        let (changed, preview) = self.draw_action_editor(ui, &mut draft);
+        let slot = super::AppState::draft_slot(key);
+        self.state.drafts[slot] = Some(draft);
 
+        if enabled_toggled {
+            self.state.push_history();
+            if enabled_value {
+                self.state.config.settings.disabled_keys.retain(|item| *item != key);
+            } else if !self.state.config.settings.disabled_keys.contains(&key) {
+                self.state.config.settings.disabled_keys.push(key);
+            }
+        }
+
+        if changed {
+            self.state.apply_draft(key);
+        }
+        preview
+    }
+
+    /// Общий редактор действия: клавишам F1–F12 и дополнительным сочетаниям.
+    /// Возвращает флаг «были изменения» и содержимое предпросмотра.
+    fn draw_action_editor(
+        &mut self,
+        ui: &mut egui::Ui,
+        draft: &mut KeyDraft,
+    ) -> (bool, Option<PreviewContent>) {
+        let mut changed = false;
+        let mut preview: Option<PreviewContent> = None;
+        // Буферы палитры вынесены из AppState: на время отрисовки
+        // self.state не должен быть заимствован.
+        let mut special_search = std::mem::take(&mut self.state.special_search);
+        let mut special_code_input = std::mem::take(&mut self.state.special_code_input);
+
+        {
             ui.horizontal(|ui| {
                 ui.label("Действие:");
                 egui::ComboBox::from_id_source("action_type")
@@ -510,11 +537,8 @@ impl super::GuiApp {
                 ActionType::SpecialChar => {
                     ui.label("Символ из каталога или свой:");
                     ui.horizontal(|ui| {
-                        ui.label("Поиск:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut special_search)
-                                .hint_text("имя, код или символ"),
-                        );
+                        ui.label("Поиск (имя, код или символ):");
+                        ui.add(egui::TextEdit::singleline(&mut special_search));
                     });
                     let query = special_search.trim().to_lowercase();
                     let matched: Vec<usize> = special_chars::CATALOG
@@ -551,10 +575,9 @@ impl super::GuiApp {
 
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.label("Ввести по коду:");
+                        ui.label("Ввести по коду (например, 0x20BD, 8364 или сам символ):");
                         ui.add(
                             egui::TextEdit::singleline(&mut special_code_input)
-                                .hint_text("0x20BD, 8364 или сам символ")
                                 .desired_width(180.0),
                         );
                         if ui.button("Применить").clicked() {
@@ -696,11 +719,9 @@ impl super::GuiApp {
                                         }
                                     }
                                     StepKind::SpecialChar => {
+                                        hint(ui, "Символ, например: —");
                                         if ui
-                                            .add(
-                                                egui::TextEdit::singleline(&mut step.special_value)
-                                                    .hint_text("символ, например —"),
-                                            )
+                                            .add(egui::TextEdit::singleline(&mut step.special_value))
                                             .changed()
                                         {
                                             changed = true;
@@ -708,11 +729,9 @@ impl super::GuiApp {
                                     }
                                     StepKind::DateTime => {
                                         let mut format = step.datetime_format.clone();
+                                        hint(ui, "Формат, например: %d.%m.%Y %H:%M");
                                         if ui
-                                            .add(
-                                                egui::TextEdit::singleline(&mut format)
-                                                    .hint_text("%d.%m.%Y %H:%M"),
-                                            )
+                                            .add(egui::TextEdit::singleline(&mut format))
                                             .changed()
                                         {
                                             step.datetime_format = format;
@@ -825,45 +844,117 @@ impl super::GuiApp {
         self.state.special_search = special_search;
         self.state.special_code_input = special_code_input;
 
-        if enabled_toggled {
-            self.state.push_history();
-            if enabled_value {
-                self.state.config.settings.disabled_keys.retain(|item| *item != key);
-            } else if !self.state.config.settings.disabled_keys.contains(&key) {
-                self.state.config.settings.disabled_keys.push(key);
+        (changed, preview)
+    }
+
+    /// Редактор дополнительного сочетания: поле сочетания, живая проверка
+    /// и общий редактор действия. Чекбокса «Клавиша включена» здесь нет —
+    /// `disabled_keys` действует только на F1–F12.
+    fn draw_extra_editor(&mut self, ui: &mut egui::Ui, index: usize) -> Option<PreviewContent> {
+        section_header(ui, "Дополнительное сочетание", |ui| {
+            if self.state.config.extra_trigger_error(index).is_none() {
+                success_label(ui, "● настроено");
+            }
+        });
+        ui.add_space(4.0);
+
+        ui.label("Сочетание клавиш:");
+        // Сочетание хранится прямо в конфиге; снимок в историю кладётся до
+        // правки, серия склеивается по индексу строки.
+        let mut buffer = self
+            .state
+            .config
+            .extra_remappings
+            .get(index)
+            .map(|extra| extra.keys.clone())
+            .unwrap_or_default();
+        if ui.add(egui::TextEdit::singleline(&mut buffer)).changed() {
+            self.state
+                .push_history_coalesced(&format!("extra_keys_{index}"));
+            if let Some(extra) = self.state.config.extra_remappings.get_mut(index) {
+                extra.keys = buffer;
             }
         }
+        hint(ui, "Например: Ctrl+Alt+K");
 
+        match self.state.config.extra_trigger_error(index) {
+            Some(err) => {
+                error_label(ui, format!("Неверное сочетание: {err}"));
+            }
+            None => {
+                if let Some(spec) = self
+                    .state
+                    .config
+                    .extra_remappings
+                    .get(index)
+                    .and_then(|extra| crate::hotkey::parse_hotkey(&extra.keys).ok())
+                {
+                    muted(ui, format!("Срабатывает: {}", spec.canonical_label()));
+                    if crate::hotkey::is_common_combo(&spec) {
+                        warning_label(
+                            ui,
+                            "⚠ Часто используемое сочетание: перехват заблокирует его в подходящих окнах",
+                        );
+                    }
+                }
+            }
+        }
+        hint(
+            ui,
+            "Нужен Ctrl, Alt или Win; без модификаторов допустимы только Insert, PrintScreen, Pause и CapsLock. Клавиши F1–F12 настраиваются в основной сетке.",
+        );
+
+        let mut draft = self.state.extra_draft_mut(index).clone();
+        let (changed, preview) = self.draw_action_editor(ui, &mut draft);
+        self.state.extra_drafts[index] = Some(draft);
         if changed {
-            self.state.apply_draft(key);
+            self.state.apply_extra_draft(index);
         }
         preview
     }
 
-    /// Вкладка «Клавиша»: редактор или обзор, когда клавиша не выбрана.
+    /// Вкладка «Клавиша»: редактор выбранной клавиши или дополнительного
+    /// сочетания, обзор — когда ничего не выбрано.
     pub(super) fn draw_key_tab(&mut self, ui: &mut egui::Ui) {
-        let Some(key) = self.state.selected_key else {
-            self.draw_overview(ui);
-            return;
-        };
-
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            let mut preview: Option<PreviewContent> = None;
-            let configured = self.state.config.remappings.contains_key(&key);
-            card(ui, |ui| {
-                section_header(ui, &format!("Клавиша {key}"), |ui| {
-                    if configured {
-                        success_label(ui, "● настроена");
+        match self.state.selected {
+            None => self.draw_overview(ui),
+            Some(Target::Key(key)) => {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let mut preview: Option<PreviewContent> = None;
+                    let configured = self.state.config.remappings.contains_key(&key);
+                    card(ui, |ui| {
+                        section_header(ui, &format!("Клавиша {key}"), |ui| {
+                            if configured {
+                                success_label(ui, "● настроена");
+                            }
+                        });
+                        ui.add_space(4.0);
+                        preview = self.draw_key_editor(ui, key);
+                    });
+                    if let Some(preview) = preview {
+                        ui.add_space(12.0);
+                        self.draw_preview_card(ui, &preview);
                     }
                 });
-                ui.add_space(4.0);
-                preview = self.draw_key_editor(ui, key);
-            });
-            if let Some(preview) = preview {
-                ui.add_space(12.0);
-                self.draw_preview_card(ui, &preview);
             }
-        });
+            Some(Target::Extra(index)) => {
+                if index >= self.state.config.extra_remappings.len() {
+                    self.state.selected = None;
+                    self.draw_overview(ui);
+                    return;
+                }
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let mut preview: Option<PreviewContent> = None;
+                    card(ui, |ui| {
+                        preview = self.draw_extra_editor(ui, index);
+                    });
+                    if let Some(preview) = preview {
+                        ui.add_space(12.0);
+                        self.draw_preview_card(ui, &preview);
+                    }
+                });
+            }
+        }
     }
 
     /// Домашний обзор: метрики, сетка кейкапов и следующий шаг.
@@ -902,7 +993,7 @@ impl super::GuiApp {
             for key in KeyId::ALL {
                 let remapping = self.state.config.remappings.get(&key);
                 if keycap(ui, key, remapping, false).clicked() {
-                    self.state.selected_key = Some(key);
+                    self.state.selected = Some(Target::Key(key));
                 }
             }
         });
@@ -915,7 +1006,7 @@ impl super::GuiApp {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             if primary_button(ui, &format!("Настроить {target}")).clicked() {
-                self.state.selected_key = Some(target);
+                self.state.selected = Some(Target::Key(target));
             }
             if ui.button("Открыть журнал").clicked() {
                 self.active_tab = Tab::Log;
@@ -930,7 +1021,7 @@ impl super::GuiApp {
         hint(
             ui,
             format!(
-                "{toggle_label} — включить/выключить перехват во время работы программы.\nCtrl+S — сохранить конфигурацию. Ctrl+Z / Ctrl+Shift+Z — отмена и повтор."
+                "{toggle_label} — включить/выключить перехват во время работы программы.\nCtrl+S — сохранить конфигурацию. Ctrl+Z / Ctrl+Shift+Z — отмена и повтор.\nCtrl+= / Ctrl+- / Ctrl+0 — масштаб интерфейса (80–160%)."
             ),
         );
     }
@@ -1023,10 +1114,10 @@ impl super::GuiApp {
                 });
             });
             let mut receiver = std::mem::take(&mut self.check_receiver);
+            hint(ui, "Здесь появятся результаты прогонов назначений");
             ui.add(
                 egui::TextEdit::multiline(&mut receiver)
-                    .desired_rows(4)
-                    .hint_text("Здесь появятся результаты прогонов назначений"),
+                    .desired_rows(4),
             );
             self.check_receiver = receiver;
         });
@@ -1041,10 +1132,10 @@ impl super::GuiApp {
                     "Введите текст — движок прогонит его посимвольно, как при наборе, и покажет, сработал ли триггер.",
                 );
                 ui.add_space(4.0);
+                hint(ui, "Например: ;договор");
                 ui.add(
                     egui::TextEdit::multiline(&mut hotstring_input)
-                        .desired_rows(2)
-                        .hint_text("например: ;договор"),
+                        .desired_rows(2),
                 );
                 ui.add_space(4.0);
                 if hotstring_input.trim().is_empty() {
