@@ -468,6 +468,14 @@ struct GuiApp {
     log_text: String,
     /// Журнал уже читался хотя бы раз.
     log_loaded: bool,
+    /// Автообновление журнала (перечитывать раз в секунду, пока открыта вкладка).
+    log_auto_refresh: bool,
+    /// Когда журнал последний раз перечитывался (для автообновления).
+    log_last_refresh: Option<std::time::Instant>,
+    /// Фильтр по тексту строк журнала.
+    log_filter_text: String,
+    /// Фильтр по минимальному уровню журнала.
+    log_filter_level: log::LogLevelFilter,
     /// Окно «Выбрать из запущенных…» открыто.
     processes_picker_open: bool,
     /// Куда добавляется выбранный процесс (целевой или исключение).
@@ -507,6 +515,10 @@ impl GuiApp {
             profile_dialog_save_as: false,
             log_text: String::new(),
             log_loaded: false,
+            log_auto_refresh: false,
+            log_last_refresh: None,
+            log_filter_text: String::new(),
+            log_filter_level: log::LogLevelFilter::All,
             processes_picker_open: false,
             process_picker_kind: processes::ProcessListKind::Target,
             processes_search: String::new(),
@@ -1212,6 +1224,23 @@ impl eframe::App for GuiApp {
                 }
             }
         });
+
+        // Автообновление журнала: файл перечитывается раз в секунду только
+        // при открытой вкладке «Журнал» и включённом чекбоксе; на других
+        // вкладках и при выключенном чекбоксе перерисовка не запрашивается.
+        if log::auto_refresh_due(
+            self.log_auto_refresh,
+            self.active_tab == Tab::Log,
+            self
+                .log_last_refresh
+                .map(|at| at.elapsed())
+                .unwrap_or(log::LOG_REFRESH_INTERVAL),
+        ) {
+            self.reload_log();
+        }
+        if self.active_tab == Tab::Log && self.log_auto_refresh {
+            ctx.request_repaint_after(log::LOG_REFRESH_INTERVAL);
+        }
 
         // Тост: последнее сообщение статуса в правом верхнем углу (5 секунд).
         self.draw_toast(ctx);
