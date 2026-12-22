@@ -2,7 +2,7 @@
 
 use eframe::egui;
 
-use crate::ui_style::{card, muted, section_header};
+use crate::ui_style::{card, muted, section_header, semibold, tokens};
 
 /// Сколько последних строк журнала читать за один раз.
 pub(super) const LOG_TAIL_LINES: usize = 200;
@@ -76,6 +76,113 @@ fn line_level(line: &str) -> Option<LogLineLevel> {
         }
     }
     None
+}
+
+/// Семантический цвет фрагмента строки журнала (тема подставляет конкретный
+/// цвет при отрисовке).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LogTokenKind {
+    /// Время, скобки, цель, DEBUG/TRACE — приглушённый текст.
+    Muted,
+    Error,
+    Warning,
+    Info,
+    /// Тело сообщения и строки без заголовка.
+    Body,
+}
+
+/// Токен строки журнала: фрагмент текста и его семантический цвет.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct LogToken {
+    pub(super) kind: LogTokenKind,
+    pub(super) text: String,
+}
+
+impl LogToken {
+    fn muted(text: &str) -> Self {
+        Self {
+            kind: LogTokenKind::Muted,
+            text: text.to_string(),
+        }
+    }
+}
+
+/// Разбирает строку журнала `[timestamp LEVEL target] сообщение` на токены.
+/// Строка без заголовка — один токен [`LogTokenKind::Body`].
+pub(super) fn tokenize_log_line(line: &str) -> Vec<LogToken> {
+    let Some(rest) = line.strip_prefix('[') else {
+        return vec![LogToken {
+            kind: LogTokenKind::Body,
+            text: line.to_string(),
+        }];
+    };
+    let Some((header, tail)) = rest.split_once(']') else {
+        return vec![LogToken {
+            kind: LogTokenKind::Body,
+            text: line.to_string(),
+        }];
+    };
+    let mut tokens = vec![LogToken::muted("[")];
+    let mut parts = header.split_whitespace();
+    if let Some(timestamp) = parts.next() {
+        tokens.push(LogToken::muted(timestamp));
+    }
+    if let Some(level) = parts.next() {
+        let kind = match level {
+            "ERROR" => LogTokenKind::Error,
+            "WARN" => LogTokenKind::Warning,
+            "INFO" => LogTokenKind::Info,
+            _ => LogTokenKind::Muted,
+        };
+        tokens.push(LogToken {
+            kind,
+            text: level.to_string(),
+        });
+    }
+    let target: Vec<&str> = parts.collect();
+    if !target.is_empty() {
+        tokens.push(LogToken::muted(&target.join(" ")));
+    }
+    tokens.push(LogToken::muted("]"));
+    if !tail.is_empty() {
+        tokens.push(LogToken {
+            kind: LogTokenKind::Body,
+            text: tail.to_string(),
+        });
+    }
+    tokens
+}
+
+/// Собирает `LayoutJob` с подсветкой журнала: один выбираемый label на всю
+/// видимую текст. Ошибки — полужирным цветом ошибки, остальные — своим цветом.
+fn log_job(filtered: &str, dark: bool) -> egui::text::LayoutJob {
+    let t = tokens(dark);
+    let mono = egui::FontId::monospace(12.5);
+    // Wrap по умолчанию — Infinity: строки не переносятся, вертикальный
+    // ScrollArea прокручивает журнал целиком.
+    let mut job = egui::text::LayoutJob::default();
+    for line in filtered.lines() {
+        for token in tokenize_log_line(line) {
+            let (font_id, color) = match token.kind {
+                LogTokenKind::Error => (semibold(12.5), t.error),
+                LogTokenKind::Warning => (mono.clone(), t.warning),
+                LogTokenKind::Info => (mono.clone(), t.info),
+                LogTokenKind::Muted => (mono.clone(), t.text_muted),
+                LogTokenKind::Body => (mono.clone(), t.text),
+            };
+            job.append(
+                &token.text,
+                0.0,
+                egui::text::TextFormat {
+                    font_id,
+                    color,
+                    ..Default::default()
+                },
+            );
+        }
+        job.append("\n", 0.0, egui::text::TextFormat::simple(mono.clone(), t.text_muted));
+    }
+    job
 }
 
 /// Фильтрует строки: подстрока `query` (без учёта регистра; пустая/пробельная —
@@ -187,6 +294,11 @@ impl super::GuiApp {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.log_filter_text).desired_width(220.0),
                 );
+                if !self.log_filter_text.trim().is_empty()
+                    && ui.button("×").on_hover_text("Очистить фильтр").clicked()
+                {
+                    self.log_filter_text.clear();
+                }
                 egui::ComboBox::from_id_source("log_level_filter")
                     .selected_text(self.log_filter_level.title())
                     .show_ui(ui, |ui| {
@@ -197,18 +309,28 @@ impl super::GuiApp {
                 muted(ui, format!("Показано строк: {shown}"));
             });
             ui.add_space(6.0);
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
+            // Утопленный контейнер журнала: фон поля ввода, тонкая рамка.
+            let t = tokens(ui.visuals().dark_mode);
+            egui::Frame::none()
+                .fill(t.input_bg)
+                .stroke(egui::Stroke::new(1.0_f32, t.border))
+                .rounding(egui::Rounding::same(8.0))
+                .inner_margin(egui::Margin::same(10.0))
                 .show(ui, |ui| {
-                    if filtered.trim().is_empty() {
-                        if self.log_text.trim().is_empty() {
-                            muted(ui, "Журнал пуст или ещё не создан");
-                        } else {
-                            muted(ui, "Нет строк по фильтру");
-                        }
-                    } else {
-                        ui.label(egui::RichText::new(&filtered).monospace());
-                    }
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if filtered.trim().is_empty() {
+                                if self.log_text.trim().is_empty() {
+                                    muted(ui, "Журнал пуст или ещё не создан");
+                                } else {
+                                    muted(ui, "Нет строк по фильтру");
+                                }
+                            } else {
+                                // Одна выбираемая метка на весь видимый текст.
+                                ui.label(log_job(&filtered, ui.visuals().dark_mode));
+                            }
+                        });
                 });
         });
     }
@@ -268,6 +390,49 @@ mod tests {
         );
         // Сочетание уровня и текстового запроса.
         assert_eq!(filter_log(&text, "предупреждение", LogLevelFilter::Warn), warn);
+    }
+
+    #[test]
+    fn tokenize_log_line_splits_header_and_body() {
+        let line = "[2026-12-21T10:00:00Z ERROR keyremapper] сбой перехвата";
+        let tokens = tokenize_log_line(line);
+        let kinds: Vec<LogTokenKind> = tokens.iter().map(|token| token.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                LogTokenKind::Muted, // [
+                LogTokenKind::Muted, // время
+                LogTokenKind::Error, // ERROR
+                LogTokenKind::Muted, // цель
+                LogTokenKind::Muted, // ]
+                LogTokenKind::Body,  // « сбой перехвата»
+            ]
+        );
+        assert_eq!(tokens[1].text, "2026-12-21T10:00:00Z");
+        assert_eq!(tokens[2].text, "ERROR");
+        assert_eq!(tokens[3].text, "keyremapper");
+        assert_eq!(tokens[5].text, " сбой перехвата");
+    }
+
+    #[test]
+    fn tokenize_log_line_levels_and_fallbacks() {
+        let warn = tokenize_log_line("[ts WARN  keyremapper] предупреждение");
+        assert_eq!(warn[2].kind, LogTokenKind::Warning);
+        assert_eq!(warn[2].text, "WARN");
+        let info = tokenize_log_line("[ts INFO  keyremapper] старт");
+        assert_eq!(info[2].kind, LogTokenKind::Info);
+        // DEBUG/TRACE приглушены.
+        let debug = tokenize_log_line("[ts DEBUG keyremapper] отладка");
+        assert_eq!(debug[2].kind, LogTokenKind::Muted);
+        let trace = tokenize_log_line("[ts TRACE keyremapper] трассировка");
+        assert_eq!(trace[2].kind, LogTokenKind::Muted);
+        // Строка без заголовка — один Body-токен.
+        let plain = tokenize_log_line("  продолжение без заголовка");
+        assert_eq!(plain.len(), 1);
+        assert_eq!(plain[0].kind, LogTokenKind::Body);
+        // Строка без тела заканчивается закрывающей скобкой.
+        let no_body = tokenize_log_line("[ts INFO keyremapper]");
+        assert_eq!(no_body.last().unwrap().text, "]");
     }
 
     #[test]
