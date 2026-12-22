@@ -63,7 +63,9 @@ pub(super) fn build_report(input: &DoctorInput) -> (Vec<String>, usize) {
             problems += 1;
         }
         Err(err) => {
-            lines.push(format!("  Состояние: ОШИБКА — не удалось прочитать файл: {err:#}"));
+            // Текст ошибки уже содержит путь и причину — не дублируем
+            // «не удалось прочитать файл: не удалось прочитать …».
+            lines.push(format!("  Состояние: ОШИБКА — {err:#}"));
             problems += 1;
         }
     }

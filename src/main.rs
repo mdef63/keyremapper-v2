@@ -38,9 +38,15 @@ fn main() {
     ctrlc::install();
 
     console::init();
-    logging::init();
 
     let cli = Cli::parse();
+
+    // Журнал открывается после разбора аргументов: `doctor` объявлен
+    // средством только для чтения и не должен создавать или усекать
+    // файл журнала, который сам же и диагностирует.
+    if !matches!(cli.command, Some(Command::Doctor { .. })) {
+        logging::init();
+    }
 
     let result: anyhow::Result<()> = match cli.command {
         Some(Command::Configure { config, profile, gui }) => {
