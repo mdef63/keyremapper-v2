@@ -276,6 +276,7 @@ keyremapper autostart --disable
 keyremapper doctor
 keyremapper doctor --config C:\path\to\config.json
 keyremapper doctor --profile game
+keyremapper doctor --json
 ```
 
 Пример вывода:
@@ -305,6 +306,14 @@ keyremapper doctor --profile game
 Коды возврата: `0` — проблем не найдено; `1` — ошибка конфигурации
 (не прошла проверку, повреждена, не удалось прочитать) или не удалось
 проверить автозапуск.
+
+Флаг `--json` печатает те же данные одним JSON-объектом (текстовый отчёт
+не меняется): `program_version`, `config_path`, `config_state`
+(`ok`/`missing`/`invalid`/`corrupted`/`unreadable`), `config_version`
+и `file_version` (число или `null`), счётчики `remappings`,
+`extra_remappings`, `hotstrings`, `backups`, `log_path`, `log_bytes`
+(число или `null`), `log_max_bytes`, `autostart` (`true`/`false`/`null`)
+и `problems`. Коды возврата — те же.
 
 ---
 
@@ -852,7 +861,7 @@ F-клавиши: модификаторы удерживаются, клави�
 cargo test --features gui
 ```
 
-Покрыто 245 тестов, в том числе:
+Покрыто 246 тестов, в том числе:
 
 * сериализация/десериализация JSON и сохранение русского текста;
 * миграция конфигов v1/v2 → v3 при чтении (в памяти) и запись схемы v3;
@@ -910,7 +919,8 @@ cargo test --features gui
   `Missing`) и подсчёт резервных копий (`backup_count_for`);
 * отчёт `doctor`: `format_size` (Б/КБ/МБ), валидный конфиг, пометка миграции
   v2 → v3, отсутствующий файл, невалидный и битый конфиг, ошибка проверки
-  автозапуска и итоговый счётчик проблем;
+  автозапуска и итоговый счётчик проблем; JSON-отчёт `--json`
+  (состав полей, `null` для отсутствующих значений, счётчик проблем);
 * медиа-клавиши: VK-коды и подписи всех семи клавиш, сериализация в
   `snake_case`, разбор алиасов (`mute`, `vol_up`, `play_pause` и т. д.),
   каноническая метка сочетания, разрешение без модификаторов в

@@ -78,8 +78,8 @@ fn main() {
             commands::list_processes::execute(config.as_deref(), None)
         }
         Some(Command::Autostart { enable, disable }) => autostart_command(enable, disable),
-        Some(Command::Doctor { config, profile }) => {
-            match commands::doctor::execute(config.as_deref(), profile.as_deref()) {
+        Some(Command::Doctor { config, profile, json }) => {
+            match commands::doctor::execute(config.as_deref(), profile.as_deref(), json) {
                 Ok(true) => Ok(()),
                 // Проблемы найдены: код возврата 1 (сообщения уже напечатаны).
                 Ok(false) => std::process::exit(1),

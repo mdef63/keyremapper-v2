@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::{autostart, config, console};
 
@@ -124,6 +124,77 @@ fn raw_version(path: &Path) -> Option<u64> {
         .and_then(serde_json::Value::as_u64)
 }
 
+/// JSON-отчёт: те же данные, что и в текстовом, в машиночитаемом виде.
+/// Состояние конфигурации: `ok`, `missing`, `invalid`, `corrupted` или
+/// `unreadable` (ошибка чтения). Не имеет побочных эффектов.
+pub(super) fn build_json_report(input: &DoctorInput) -> (serde_json::Value, usize) {
+    use serde_json::{json, Value};
+
+    let mut problems = 0usize;
+    let mut config_version = Value::Null;
+    let file_version = raw_version(input.config_path).map(Value::from).unwrap_or(Value::Null);
+    let mut remappings = 0usize;
+    let mut extra_remappings = 0usize;
+    let mut hotstrings = 0usize;
+    let mut backups = 0usize;
+
+    let state = match config::Config::inspect_file(input.config_path) {
+        Ok(config::LoadOutcome::Loaded(cfg)) => {
+            config_version = json!(cfg.version);
+            remappings = cfg.remappings.len();
+            extra_remappings = cfg.extra_remappings.len();
+            hotstrings = cfg.hotstrings.len();
+            backups = config::Config::backup_count_for(input.config_path);
+            "ok"
+        }
+        Ok(config::LoadOutcome::Missing) => "missing",
+        Ok(config::LoadOutcome::Invalid { .. }) => {
+            problems += 1;
+            "invalid"
+        }
+        Ok(config::LoadOutcome::Corrupted { .. }) => {
+            problems += 1;
+            "corrupted"
+        }
+        // Ошибка чтения (например, нет прав): состояние `unreadable`.
+        Err(_) => {
+            problems += 1;
+            "unreadable"
+        }
+    };
+
+    let log_bytes = match std::fs::metadata(input.log_path) {
+        Ok(meta) => json!(meta.len()),
+        Err(_) => Value::Null,
+    };
+
+    let autostart = match &input.autostart {
+        Ok(flag) => json!(flag),
+        Err(_) => {
+            problems += 1;
+            Value::Null
+        }
+    };
+
+    let value = json!({
+        "program_version": input.program_version,
+        "config_path": input.config_path.display().to_string(),
+        "config_state": state,
+        "config_version": config_version,
+        "file_version": file_version,
+        "remappings": remappings,
+        "extra_remappings": extra_remappings,
+        "hotstrings": hotstrings,
+        "backups": backups,
+        "log_path": input.log_path.display().to_string(),
+        "log_bytes": log_bytes,
+        "log_max_bytes": crate::logging::MAX_LOG_SIZE,
+        "autostart": autostart,
+        "problems": problems,
+    });
+    (value, problems)
+}
+
 /// Человекочитаемый размер файла: байты, килобайты или мегабайты
 /// (разделитель — точка).
 pub(super) fn format_size(bytes: u64) -> String {
@@ -137,7 +208,8 @@ pub(super) fn format_size(bytes: u64) -> String {
 }
 
 /// Печатает отчёт диагностики; `Ok(true)` — проблем не найдено.
-pub fn execute(config: Option<&Path>, profile: Option<&str>) -> Result<bool> {
+/// При `json = true` вместо текста печатается один JSON-объект.
+pub fn execute(config: Option<&Path>, profile: Option<&str>, json: bool) -> Result<bool> {
     let config_path = super::resolve_config_path(config, profile);
     let log_path = config::default_log_path();
     let autostart = autostart::is_registered().map_err(|e| format!("{e:#}"));
@@ -148,6 +220,13 @@ pub fn execute(config: Option<&Path>, profile: Option<&str>) -> Result<bool> {
         program_version: env!("CARGO_PKG_VERSION"),
         autostart,
     };
+    if json {
+        let (value, problems) = build_json_report(&input);
+        let text = serde_json::to_string_pretty(&value)
+            .context("не удалось собрать JSON-отчёт диагностики")?;
+        console::print_line(&text);
+        return Ok(problems == 0);
+    }
     let (lines, problems) = build_report(&input);
     for line in &lines {
         console::print_line(line);
@@ -158,6 +237,94 @@ pub fn execute(config: Option<&Path>, profile: Option<&str>) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_report_fields_and_problems() {
+        let dir = temp_report_dir("json");
+        let config_path = write_v3_config(&dir);
+        let log_path = write_log(&dir, 100);
+
+        // Валидный конфиг, автозапуск включён — проблем нет.
+        let input = DoctorInput {
+            config_path: &config_path,
+            log_path: &log_path,
+            program_version: "2.0.1",
+            autostart: Ok(true),
+        };
+        let (value, problems) = build_json_report(&input);
+        assert_eq!(problems, 0);
+        assert_eq!(value["program_version"], "2.0.1");
+        assert!(value["config_path"].is_string());
+        assert!(value["log_path"].is_string());
+        assert_eq!(value["config_state"], "ok");
+        assert_eq!(value["config_version"], 3);
+        assert_eq!(value["file_version"], 3);
+        assert_eq!(value["remappings"], 1);
+        assert_eq!(value["extra_remappings"], 1);
+        assert_eq!(value["hotstrings"], 1);
+        assert_eq!(value["backups"], 0);
+        assert_eq!(value["log_bytes"], 100);
+        assert_eq!(value["log_max_bytes"], 2 * 1024 * 1024);
+        assert_eq!(value["autostart"], true);
+        assert_eq!(value["problems"], 0);
+
+        // Миграция v2: config_version 3, file_version 2.
+        let migrate = dir.join("migrate.json");
+        std::fs::write(
+            &migrate,
+            r#"{"version": 2, "remappings": {"F5": {"type": "text", "value": "п"}}}"#,
+        )
+        .unwrap();
+        let input = DoctorInput {
+            config_path: &migrate,
+            log_path: &log_path,
+            program_version: "2.0.1",
+            autostart: Ok(false),
+        };
+        let (value, problems) = build_json_report(&input);
+        assert_eq!(problems, 0);
+        assert_eq!(value["config_state"], "ok");
+        assert_eq!(value["config_version"], 3);
+        assert_eq!(value["file_version"], 2);
+        assert_eq!(value["autostart"], false);
+
+        // Отсутствующий файл — не проблема; версии null.
+        let input = DoctorInput {
+            config_path: &dir.join("absent.json"),
+            log_path: &log_path,
+            program_version: "2.0.1",
+            autostart: Ok(false),
+        };
+        let (value, problems) = build_json_report(&input);
+        assert_eq!(problems, 0);
+        assert_eq!(value["config_state"], "missing");
+        assert!(value["config_version"].is_null());
+        assert!(value["file_version"].is_null());
+
+        // Битый JSON + ошибка автозапуска — две проблемы, .bak не создаётся.
+        let corrupted = dir.join("corrupted.json");
+        std::fs::write(&corrupted, "{ это не JSON").unwrap();
+        let input = DoctorInput {
+            config_path: &corrupted,
+            log_path: &log_path,
+            program_version: "2.0.1",
+            autostart: Err("нет доступа".to_string()),
+        };
+        let (value, problems) = build_json_report(&input);
+        assert_eq!(problems, 2);
+        assert_eq!(value["config_state"], "corrupted");
+        assert!(value["autostart"].is_null());
+        assert_eq!(value["problems"], 2);
+        assert!(corrupted.exists(), "исходный файл остаётся на месте");
+        let baks: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".bak"))
+            .collect();
+        assert!(baks.is_empty(), "doctor --json не создаёт .bak");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn format_size_formats_bytes_kb_mb() {

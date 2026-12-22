@@ -87,6 +87,9 @@ pub enum Command {
         /// Имя профиля (config-<name>.json рядом с основным конфигом)
         #[arg(long, value_name = "NAME")]
         profile: Option<String>,
+        /// Вывести отчёт в виде JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Загрузить конфигурацию из файла
     Import {
