@@ -231,7 +231,9 @@ impl AppState {
 
     /// Применяет черновик дополнительного сочетания к конфигурации —
     /// зеркало [`AppState::apply_draft`]. Пустое действие заменяется
-    /// заглушкой, чтобы черновик и конфиг совпадали.
+    /// заглушкой в конфиге, но только если тип не выбран явно: иначе выбор
+    /// «Спецсимвол»/«Последовательность»/«Запуск» сразу отскакивал бы
+    /// обратно к «Текст».
     fn apply_extra_draft(&mut self, index: usize) {
         if index >= self.config.extra_remappings.len() {
             return;
@@ -250,8 +252,19 @@ impl AppState {
                 let placeholder = Remapping::Text {
                     value: String::new(),
                 };
-                if let Some(slot) = self.extra_drafts.get_mut(index) {
-                    *slot = Some(keys::KeyDraft::from_remapping(Some(&placeholder)));
+                // Черновик заменяем заглушкой только при типе «Не назначено».
+                // Иначе явный выбор «Спецсимвол»/«Последовательность»/«Запуск»
+                // сбрасывался бы к «Текст» сразу после клика.
+                let unassigned = self
+                    .extra_drafts
+                    .get(index)
+                    .and_then(|slot| slot.as_ref())
+                    .map(|draft| draft.action_type == keys::ActionType::None)
+                    .unwrap_or(true);
+                if unassigned {
+                    if let Some(slot) = self.extra_drafts.get_mut(index) {
+                        *slot = Some(keys::KeyDraft::from_remapping(Some(&placeholder)));
+                    }
                 }
                 placeholder
             }
@@ -1552,6 +1565,81 @@ mod tests {
         let draft = KeyDraft::from_remapping(None);
         assert_eq!(draft.action_type, ActionType::None);
         assert_eq!(draft.to_remapping(), None);
+    }
+
+    #[test]
+    fn extra_draft_keeps_selected_type_with_empty_values() {
+        let mut config = Config::default();
+        config.extra_remappings.push(ExtraRemapping {
+            keys: "Ctrl+Alt+K".to_string(),
+            remapping: Remapping::Text {
+                value: String::new(),
+            },
+        });
+        let mut state = AppState::new(config);
+
+        for action_type in [
+            ActionType::SpecialChar,
+            ActionType::Sequence,
+            ActionType::Launch,
+        ] {
+            let mut draft = KeyDraft::new();
+            draft.action_type = action_type;
+            state.extra_drafts[0] = Some(draft);
+            state.apply_extra_draft(0);
+            assert_eq!(
+                state.extra_drafts[0].as_ref().expect("черновик").action_type,
+                action_type,
+                "тип действия сброшен при пустом значении"
+            );
+        }
+
+        // Заполненное значение применяется к конфигу как раньше.
+        let mut filled = KeyDraft::new();
+        filled.action_type = ActionType::SpecialChar;
+        filled.special_value = "₽".to_string();
+        state.extra_drafts[0] = Some(filled);
+        state.apply_extra_draft(0);
+        assert!(matches!(
+            state.config.extra_remappings[0].remapping,
+            Remapping::SpecialChar { .. }
+        ));
+
+        // При типе «Не назначено» черновик по-прежнему заменяется заглушкой.
+        state.extra_drafts[0] = Some(KeyDraft::new());
+        state.apply_extra_draft(0);
+        assert_eq!(
+            state.extra_drafts[0].as_ref().expect("черновик").action_type,
+            ActionType::Text
+        );
+        assert_eq!(
+            state.config.extra_remappings[0].remapping,
+            Remapping::Text {
+                value: String::new()
+            }
+        );
+    }
+
+    #[test]
+    fn key_draft_keeps_selected_type_with_empty_values() {
+        let mut state = AppState::new(Config::default());
+        let slot = AppState::draft_slot(KeyId::F1);
+
+        for action_type in [
+            ActionType::SpecialChar,
+            ActionType::Sequence,
+            ActionType::Launch,
+        ] {
+            let mut draft = KeyDraft::new();
+            draft.action_type = action_type;
+            state.drafts[slot] = Some(draft);
+            state.apply_draft(KeyId::F1);
+            assert_eq!(
+                state.drafts[slot].as_ref().expect("черновик").action_type,
+                action_type,
+                "тип действия сброшен при пустом значении"
+            );
+        }
     }
 
     #[test]
