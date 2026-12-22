@@ -1,0 +1,81 @@
+{
+  "version": 3,
+  "settings": {
+    "log_level": "info",
+    "reload_config_on_change": false,
+    "exclude_own_process": true,
+    "typing_delay_ms": 0,
+    "date_format": "%d.%m.%Y",
+    "time_format": "%H:%M",
+    "theme": "system",
+    "toggle_hotkey": "Ctrl+Shift+F12",
+    "ignore_repeat": true,
+    "tray_notifications": true,
+    "pre_insert_delay_ms": 0,
+    "disabled_keys": []
+  },
+  "target_processes": [
+    {
+      "name": "notepad.exe"
+    },
+    {
+      "name": "chrome.exe",
+      "title_regex": "Google Chrome"
+    }
+  ],
+  "excluded_processes": [
+    {
+      "name": "outlook.exe"
+    }
+  ],
+  "remappings": {
+    "F5": {
+      "type": "text",
+      "value": "Первая строка\nВторая строка\nРусский текст от %DATE%"
+    },
+    "F6": {
+      "type": "special_char",
+      "value": "₽",
+      "label": "Российский рубль"
+    },
+    "F7": {
+      "type": "datetime",
+      "format": "%d.%m.%Y %H:%M"
+    },
+    "F8": {
+      "type": "sequence",
+      "steps": [
+        { "type": "text", "value": "Иван Иванов" },
+        { "type": "key", "key": "tab" },
+        { "type": "date_time", "format": "%d.%m.%Y" },
+        { "type": "delay", "ms": 100 },
+        { "type": "key", "key": "enter" }
+      ]
+    },
+    "F9": {
+      "type": "datetime",
+      "format": "%d %B %Y, %A %H:%M"
+    },
+    "F10": {
+      "type": "hotkey",
+      "modifiers": ["ctrl", "shift"],
+      "key": "s"
+    }
+  },
+  "hotstrings": [
+    {
+      "trigger": ";договор",
+      "value": "Здравствуйте!\nНаправляю договор на подписание."
+    },
+    {
+      "trigger": ";маил",
+      "value": "ivanov@example.com"
+    }
+  ],
+  "extra_remappings": [
+    {
+      "keys": "Ctrl+Alt+K",
+      "remapping": { "type": "text", "value": "Дополнительное сочетание работает" }
+    }
+  ]
+}

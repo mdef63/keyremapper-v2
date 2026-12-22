@@ -1,0 +1,6 @@
+# Статическая привязка CRT для сборки автономного .exe.
+#
+# С этим флагом исполняемый файл не зависит от установленного
+# Visual C++ Redistributable: он запускается на «чистой» Windows.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
