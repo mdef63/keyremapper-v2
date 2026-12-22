@@ -5,14 +5,24 @@ use regex::Regex;
 use crate::config::TargetProcess;
 use crate::process_info::ForegroundInfo;
 
+/// Сколько шаблонов держать в кэше (с запасом на частую перезагрузку конфига).
+const MAX_TITLE_REGEX_CACHE: usize = 64;
+
+/// Запись кэша скомпилированных шаблонов.
+struct CachedRegex {
+    pattern: String,
+    /// `None` — шаблон не компилируется (причина уже записана в журнал).
+    regex: Option<Regex>,
+}
+
 /// Кэш скомпилированных `title_regex` по строке шаблона.
 ///
 /// [`filter_matches`] вызывается на каждое нажатие клавиши, поэтому
 /// компиляция regex заново каждый раз неоправданна. В кэше хранятся и
-/// результаты, и ошибки (`None`): неверный шаблон не перекомпилируется,
-/// а предупреждение пишется один раз на шаблон. Шаблонов в конфиге мало,
-/// линейного перебора достаточно.
-static TITLE_REGEX_CACHE: Mutex<Vec<(String, Option<Regex>)>> = Mutex::new(Vec::new());
+/// результаты, и ошибки (`None`): неверный шаблон не перекомпилируется
+/// и не пишет предупреждение на каждое нажатие. Размер ограничен, чтобы
+/// перезагрузки конфигурации с новыми шаблонами не копили их бесконечно.
+static TITLE_REGEX_CACHE: Mutex<Vec<CachedRegex>> = Mutex::new(Vec::new());
 
 /// Результат проверки заголовка окна по шаблону.
 enum TitleRegexOutcome {
@@ -26,20 +36,31 @@ fn title_regex_outcome(pattern: &str, title: &str) -> TitleRegexOutcome {
     let mut cache = TITLE_REGEX_CACHE
         .lock()
         .unwrap_or_else(|err| err.into_inner());
-    if let Some((_, compiled)) = cache.iter().find(|(cached, _)| cached == pattern) {
-        return match compiled {
+    if let Some(entry) = cache.iter().find(|entry| entry.pattern == pattern) {
+        return match &entry.regex {
             Some(regex) => TitleRegexOutcome::Matches(regex.is_match(title)),
             None => TitleRegexOutcome::Invalid,
         };
     }
+    if cache.len() >= MAX_TITLE_REGEX_CACHE {
+        cache.remove(0);
+    }
     match Regex::new(pattern) {
         Ok(regex) => {
             let matched = regex.is_match(title);
-            cache.push((pattern.to_string(), Some(regex)));
+            cache.push(CachedRegex {
+                pattern: pattern.to_string(),
+                regex: Some(regex),
+            });
             TitleRegexOutcome::Matches(matched)
         }
-        Err(_) => {
-            cache.push((pattern.to_string(), None));
+        Err(err) => {
+            // Причина компиляции видна в журнале один раз на шаблон.
+            log::warn!("неверное title_regex {pattern:?}: {err}");
+            cache.push(CachedRegex {
+                pattern: pattern.to_string(),
+                regex: None,
+            });
             TitleRegexOutcome::Invalid
         }
     }
@@ -120,9 +141,8 @@ pub fn filter_matches(filter: &TargetProcess, foreground: &ForegroundInfo) -> bo
             TitleRegexOutcome::Matches(true) => {}
             TitleRegexOutcome::Matches(false) => return false,
             TitleRegexOutcome::Invalid => {
-                // Причина компиляции уже известна из валидации при загрузке
-                // конфига; предупреждаем один раз на шаблон.
-                log::warn!("неверное title_regex {pattern:?}");
+                // Неверный шаблон уже предупреждён один раз при компиляции
+                // (см. title_regex_outcome).
                 return false;
             }
         }

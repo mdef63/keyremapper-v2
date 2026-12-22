@@ -675,13 +675,27 @@ impl super::GuiApp {
         key: HotkeyKey,
     ) {
         let label = hotkey_label(&modifiers, key);
+        let spec = crate::hotkey::HotkeySpec {
+            modifiers: modifiers.clone(),
+            key,
+        };
         match target {
             RecorderTarget::Toggle => {
+                if let Err(err) = crate::hotkey::validate_toggle_hotkey(&spec) {
+                    self.state
+                        .set_status((false, format!("Недопустимая горячая клавиша: {err}")));
+                    return;
+                }
                 self.state.push_history();
                 self.state.config.settings.toggle_hotkey = label.clone();
                 self.state.set_status((true, format!("Горячая клавиша: {label}")));
             }
             RecorderTarget::ExtraKeys(index) => {
+                if let Err(err) = crate::hotkey::validate_extra_trigger(&spec) {
+                    self.state
+                        .set_status((false, format!("Недопустимое сочетание: {err}")));
+                    return;
+                }
                 self.state.push_history();
                 if let Some(extra) = self.state.config.extra_remappings.get_mut(index) {
                     extra.keys = label.clone();
@@ -1471,6 +1485,7 @@ impl super::GuiApp {
                     disabled_note.as_deref(),
                 );
                 if card1.clicked() {
+                    self.active_tab = Tab::Key;
                     self.state.selected = Some(Target::Key(first_free.unwrap_or(KeyId::F1)));
                 }
 
@@ -1548,6 +1563,7 @@ impl super::GuiApp {
                     let remapping = self.state.config.remappings.get(key);
                     let enabled = is_key_enabled(*key, &self.state.config.settings.disabled_keys);
                     if keycap(ui, *key, remapping, false, enabled).clicked() {
+                        self.active_tab = Tab::Key;
                         self.state.selected = Some(Target::Key(*key));
                     }
                 }
@@ -1557,6 +1573,7 @@ impl super::GuiApp {
             ui.horizontal(|ui| {
                 let target = first_free.unwrap_or(KeyId::F1);
                 if primary_button(ui, &format!("Настроить {target}")).clicked() {
+                    self.active_tab = Tab::Key;
                     self.state.selected = Some(Target::Key(target));
                 }
                 if ui.button("Открыть журнал").clicked() {

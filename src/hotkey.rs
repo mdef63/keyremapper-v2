@@ -282,9 +282,46 @@ pub fn validate_extra_trigger(spec: &HotkeySpec) -> Result<(), String> {
     Err("сочетание должно содержать Ctrl, Alt или Win (без модификаторов допустимы только Insert, PrintScreen, Pause, CapsLock и медиа-клавиши: VolumeMute, VolumeDown, VolumeUp, MediaNextTrack, MediaPrevTrack, MediaPlayPause, MediaStop)".to_string())
 }
 
+/// Проверка правил горячей клавиши переключения перехвата.
+///
+/// Как и у дополнительных сочетаний, «голые» или только с Shift клавиши
+/// перехватывали бы обычный ввод; нужны Ctrl/Alt/Win либо безопасная
+/// клавиша из списка без модификаторов.
+pub fn validate_toggle_hotkey(spec: &HotkeySpec) -> Result<(), String> {
+    if is_reserved_combo(spec) {
+        return Err(
+            "сочетание зарезервировано Windows (Ctrl+Alt+Del, Win+L, Ctrl+Shift+Esc)".to_string(),
+        );
+    }
+    if spec
+        .modifiers
+        .iter()
+        .any(|m| matches!(m, Modifier::Ctrl | Modifier::Alt | Modifier::Win))
+    {
+        return Ok(());
+    }
+    if spec.modifiers.is_empty() && SAFE_BARE_KEYS.contains(&spec.key) {
+        return Ok(());
+    }
+    Err("горячая клавиша переключения должна содержать Ctrl, Alt или Win (без модификаторов допустимы только Insert, PrintScreen, Pause, CapsLock и медиа-клавиши)".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toggle_hotkey_requires_modifier_or_safe_key() {
+        let parse = |value: &str| parse_hotkey(value).unwrap();
+        assert!(validate_toggle_hotkey(&parse("Ctrl+Shift+F12")).is_ok());
+        assert!(validate_toggle_hotkey(&parse("Ctrl+Insert")).is_ok());
+        assert!(validate_toggle_hotkey(&parse("VolumeUp")).is_ok());
+        // Без Ctrl/Alt/Win обычные буквы и F-клавиши перехватывали бы ввод.
+        assert!(validate_toggle_hotkey(&parse("A")).is_err());
+        assert!(validate_toggle_hotkey(&parse("Shift+A")).is_err());
+        assert!(validate_toggle_hotkey(&parse("F1")).is_err());
+        assert!(validate_toggle_hotkey(&parse("Ctrl+Alt+Delete")).is_err());
+    }
 
     #[test]
     fn parses_default_toggle_hotkey() {

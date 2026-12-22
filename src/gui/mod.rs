@@ -741,7 +741,8 @@ impl GuiApp {
     fn process_recorder_input(&mut self, ctx: &egui::Context, target: keys::RecorderTarget) {
         let mut captured: Option<(Vec<Modifier>, HotkeyKey)> = None;
         let mut cancel = false;
-        for event in ctx.input(|i| i.events.clone()) {
+        let events = ctx.input(|i| i.events.clone());
+        for event in events {
             if let egui::Event::Key {
                 key,
                 physical_key,
@@ -770,6 +771,14 @@ impl GuiApp {
                 }
             }
         }
+        // Пока идёт запись, нажатия принадлежат рекордеру и не должны
+        // попадать в поля ввода, глобальные сочетания или активировать
+        // кнопки через Enter/Space.
+        ctx.input_mut(|i| {
+            i.events.retain(|event| {
+                !matches!(event, egui::Event::Key { .. } | egui::Event::Text(_))
+            });
+        });
         if cancel {
             self.recorder = None;
             self.state.set_status((true, "Запись горячей клавиши отменена".to_string()));
@@ -1175,45 +1184,61 @@ impl eframe::App for GuiApp {
             self.state.confirm_close = true;
         }
 
-        // Ctrl+S — быстрое сохранение.
-        if ctx.input(|i| i.key_pressed(egui::Key::S) && i.modifiers.command) {
-            let path = self.active_path();
-            self.state.save(&path);
+        // Запись горячей клавиши идёт до глобальных сочетаний: пока она
+        // активна, ввод принадлежит рекордеру, а не Ctrl+S/Ctrl+Z/зуму.
+        // Модальные окна и диалог выбора процесса запись отменяют, чтобы
+        // их поля ввода не перехватывались рекордером.
+        let modal_open = self.state.confirm_close
+            || self.profile_dialog.is_some()
+            || self.pending_import.is_some()
+            || self.state.pending_delete.is_some()
+            || self.processes_picker_open;
+        if modal_open {
+            self.recorder = None;
         }
-        // Ctrl+Z / Ctrl+Shift+Z — отмена и повтор изменений конфигурации.
-        let (z_pressed, shift) =
-            ctx.input(|i| (i.key_pressed(egui::Key::Z) && i.modifiers.command, i.modifiers.shift));
-        if z_pressed {
-            if shift {
-                self.state.redo();
-            } else {
-                self.state.undo();
-            }
-        }
-
-        // Ctrl+= / Ctrl+- / Ctrl+0 — масштаб интерфейса (0.8–1.6, шаг 0.1;
-        // Ctrl+0 — сброс до 100%). Масштаб живёт до перезапуска, в конфиг не пишется.
-        // Ввод читаем сначала, затем применяем масштаб: ctx.set_zoom_factor нельзя
-        // вызывать внутри ctx.input (вложенная запись во внутреннее состояние).
-        let (command, equals, minus, zero) = ctx.input(|i| {
-            (
-                i.modifiers.command,
-                i.key_pressed(egui::Key::Equals),
-                i.key_pressed(egui::Key::Minus),
-                i.key_pressed(egui::Key::Num0),
-            )
-        });
-        if command && (equals || minus || zero) {
-            let next = next_zoom(ctx.zoom_factor(), equals, minus, zero);
-            ctx.set_zoom_factor(next);
-            ctx.request_repaint();
-        }
-
-        // Запись горячей клавиши: пока она идёт, захватываем следующее
-        // нажатие. События ввода сами вызывают перерисовку, поэтому
-        // в простое дополнительных request_repaint не требуется.
+        let was_recording = self.recorder.is_some();
         if let Some(target) = self.recorder {
             self.process_recorder_input(ctx, target);
+        }
+
+        if !was_recording {
+            // Ctrl+S — быстрое сохранение.
+            if ctx.input(|i| i.key_pressed(egui::Key::S) && i.modifiers.command) {
+                let path = self.active_path();
+                self.state.save(&path);
+            }
+            // Ctrl+Z / Ctrl+Shift+Z — отмена и повтор изменений конфигурации.
+            let (z_pressed, shift) = ctx.input(|i| {
+                (
+                    i.key_pressed(egui::Key::Z) && i.modifiers.command,
+                    i.modifiers.shift,
+                )
+            });
+            if z_pressed {
+                if shift {
+                    self.state.redo();
+                } else {
+                    self.state.undo();
+                }
+            }
+
+            // Ctrl+= / Ctrl+- / Ctrl+0 — масштаб интерфейса (0.8–1.6, шаг 0.1;
+            // Ctrl+0 — сброс до 100%). Масштаб живёт до перезапуска, в конфиг не пишется.
+            // Ввод читаем сначала, затем применяем масштаб: ctx.set_zoom_factor нельзя
+            // вызывать внутри ctx.input (вложенная запись во внутреннее состояние).
+            let (command, equals, minus, zero) = ctx.input(|i| {
+                (
+                    i.modifiers.command,
+                    i.key_pressed(egui::Key::Equals),
+                    i.key_pressed(egui::Key::Minus),
+                    i.key_pressed(egui::Key::Num0),
+                )
+            });
+            if command && (equals || minus || zero) {
+                let next = next_zoom(ctx.zoom_factor(), equals, minus, zero);
+                ctx.set_zoom_factor(next);
+                ctx.request_repaint();
+            }
         }
 
         egui::TopBottomPanel::top("top_panel").show(ctx, |ui| {
@@ -1311,11 +1336,14 @@ impl eframe::App for GuiApp {
                             "Сохранить конфигурацию и запустить перехват",
                         );
                         if launch.clicked() {
-                            self.allow_close = true;
                             let path = self.active_path();
                             let profile = self.current_profile.clone();
                             self.state.save(&path);
                             if self.state.status.as_ref().is_some_and(|(ok, _)| *ok) {
+                                // Разрешаем закрытие только после успешного
+                                // сохранения; при ошибке окно остаётся, а [X]
+                                // по-прежнему спрашивает подтверждение.
+                                self.allow_close = true;
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                                 if let Err(err) = spawn_interception(&path, profile.as_deref()) {
                                     self.state.set_status((false, format!("Ошибка запуска: {err:#}")));

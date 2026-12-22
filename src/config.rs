@@ -1222,10 +1222,19 @@ impl Config {
             }
         }
 
-        if let Err(err) = crate::hotkey::parse_hotkey(&self.settings.toggle_hotkey) {
-            issues.push(ConfigIssue::from_text(&format!(
-                "settings.toggle_hotkey: {err}"
-            )));
+        match crate::hotkey::parse_hotkey(&self.settings.toggle_hotkey) {
+            Ok(spec) => {
+                if let Err(err) = crate::hotkey::validate_toggle_hotkey(&spec) {
+                    issues.push(ConfigIssue::from_text(&format!(
+                        "settings.toggle_hotkey: {err}"
+                    )));
+                }
+            }
+            Err(err) => {
+                issues.push(ConfigIssue::from_text(&format!(
+                    "settings.toggle_hotkey: {err}"
+                )));
+            }
         }
 
         for i in 0..self.extra_remappings.len() {
@@ -2482,6 +2491,17 @@ mod tests {
         config.settings.toggle_hotkey = "Ctrl+UnknownKey".to_string();
         let err = config.validate().unwrap_err();
         assert!(err.to_string().contains("settings.toggle_hotkey"), "{err}");
+
+        // «Голая» буква и Shift+буква перехватывали бы обычный ввод.
+        for bad in ["A", "Shift+A"] {
+            let mut config = Config::default();
+            config.settings.toggle_hotkey = bad.to_string();
+            let err = config.validate().unwrap_err();
+            assert!(
+                err.to_string().contains("settings.toggle_hotkey"),
+                "{bad}: {err}"
+            );
+        }
 
         let mut config = Config::default();
         config.settings.pre_insert_delay_ms = MAX_PRE_INSERT_DELAY_MS + 1;

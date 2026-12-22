@@ -1010,15 +1010,16 @@ fn spawn_worker(
                     handle_hotstring(backspaces, &text, send_enter, &shared, &mut injector);
                 }
                 HookEvent::Toggled { enabled } => {
-                    // Запись в журнал и перерисовка значка — вне callback'а
-                    // хука: дисковый ввод-вывод и GDI могут затянуть обработку.
+                    // Запись в журнал — вне callback'а хука, а перерисовку
+                    // значка постим в поток message loop'а: трогать окно
+                    // и STATE трея из рабочего потока нельзя.
                     if enabled {
                         log::info!("перехват клавиш включён");
                     } else {
                         log::info!("перехват клавиш выключен");
                     }
                     #[cfg(windows)]
-                    crate::tray::update_after_toggle();
+                    crate::tray::request_toggle_refresh();
                 }
             }
         }

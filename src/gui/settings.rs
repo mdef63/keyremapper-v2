@@ -136,10 +136,15 @@ impl super::GuiApp {
             });
             hint(ui, "Например: Ctrl+Shift+F12 — или нажмите «Записать…» и введите сочетание.");
             match parse_hotkey(self.state.config.settings.toggle_hotkey.trim()) {
-                Ok(spec) => {
-                    let label = spec.label();
-                    kbd_combo(ui, &combo_parts(&label));
-                }
+                Ok(spec) => match crate::hotkey::validate_toggle_hotkey(&spec) {
+                    Ok(()) => {
+                        let label = spec.label();
+                        kbd_combo(ui, &combo_parts(&label));
+                    }
+                    Err(err) => {
+                        error_label(ui, format!("Недопустимая горячая клавиша: {err}"));
+                    }
+                },
                 Err(err) => {
                     error_label(ui, format!("Неверная горячая клавиша: {err}"));
                 }

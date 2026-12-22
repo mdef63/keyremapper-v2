@@ -1,12 +1,13 @@
 //! Значок в системном трее во время работы перехвата (Windows).
 //!
 //! Значок живёт на окне-сообщении потока, установившего keyboard hook:
-//! именно этот поток качает сообщения в `GetMessageW` (`kbdhook::run`),
+//! именно этот поток качает сообщения в цикле `kbdhook::run`,
 //! поэтому все сообщения трея обрабатываются там же.
 //!
 //! Управление: правый клик — контекстное меню (переключатель перехвата,
 //! открытие редактора, выход), двойной левый клик — переключить перехват.
 
+use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::Arc;
@@ -34,6 +35,9 @@ const TRAY_ID: u32 = 1;
 const TRAY_CALLBACK: u32 = 0x8001;
 /// Flush-сообщение: закрывает меню при клике мимо (стандартный приём Win32).
 const WM_FLUSH: u32 = 0;
+/// Своё сообщение (WM_APP): перерисовать значок после переключения
+/// перехвата из другого потока (рабочего потока хука).
+const WM_TRAY_REFRESH: u32 = 0x8000;
 
 const MENU_TOGGLE: usize = 101;
 const MENU_RELOAD: usize = 102;
@@ -55,6 +59,9 @@ struct TrayState {
 }
 
 static STATE: AtomicPtr<TrayState> = AtomicPtr::new(std::ptr::null_mut());
+/// HWND окна трея — отдельно от STATE, чтобы рабочий поток мог безопасно
+/// попросить поток message loop'а обновить значок (см. [`request_toggle_refresh`]).
+static TRAY_HWND: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
 /// Создаёт значок в трее и окно для его сообщений.
@@ -83,6 +90,8 @@ pub fn uninstall() {
     INSTALLED.store(false, Ordering::Release);
 
     unsafe {
+        // Сначала запрещаем рабочему потоку постить сообщения обновления.
+        TRAY_HWND.store(std::ptr::null_mut(), Ordering::Release);
         let ptr = STATE.swap(std::ptr::null_mut(), Ordering::AcqRel);
         if ptr.is_null() {
             return;
@@ -178,6 +187,7 @@ unsafe fn install_inner(
         return Err(err);
     }
 
+    TRAY_HWND.store(hwnd.0, Ordering::Release);
     log::debug!("значок трея создан");
     Ok(())
 }
@@ -207,10 +217,24 @@ unsafe fn add_icon(ptr: *const TrayState) -> Result<()> {
     Ok(())
 }
 
+/// Просит поток message loop'а перерисовать значок после переключения
+/// перехвата. Безопасно вызывать из рабочего потока хука: HICON, окно трея
+/// и STATE остаются в главном потоке.
+pub fn request_toggle_refresh() {
+    let hwnd = TRAY_HWND.load(Ordering::Acquire);
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        let _ = PostMessageW(HWND(hwnd), WM_TRAY_REFRESH, WPARAM::default(), LPARAM::default());
+    }
+}
+
 /// Обновляет значок и подсказку после переключения перехвата:
 /// синий значок — включён, серый — выключен; плюс уведомление (настройка
 /// `settings.tray_notifications`). Старый HICON уничтожается.
-pub fn update_after_toggle() {
+/// Вызывается только из потока message loop'а (владельца окна трея).
+fn update_after_toggle() {
     let ptr = STATE.load(Ordering::Acquire);
     if ptr.is_null() {
         return;
@@ -266,6 +290,10 @@ pub fn update_after_toggle() {
 
 unsafe extern "system" fn tray_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_TRAY_REFRESH => {
+            update_after_toggle();
+            LRESULT(0)
+        }
         TRAY_CALLBACK => {
             match lparam.0 as u32 {
                 WM_RBUTTONUP => show_menu(hwnd),

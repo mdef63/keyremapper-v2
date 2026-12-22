@@ -59,44 +59,64 @@ impl CappedLogWriter {
 
     /// Поворачивает журнал в `.1` и открывает новый файл, обнуляя счётчик.
     /// Если переименовать не удалось (права, диск), файл усечается — лимит
-    /// всё равно должен соблюдаться.
+    /// всё равно должен соблюдаться. При ошибке открытия писатель остаётся
+    /// закрытым, а не с `None` внутри `write`: следующая запись попробует
+    /// открыть файл заново.
     fn rotate(&mut self) -> io::Result<()> {
         // Закрытие дескриптора перед переименованием: на Windows rename
         // требует, чтобы файл не был открыт без FILE_SHARE_DELETE.
         self.file = None;
-        if rotate_log(&self.path).is_err() {
-            self.file = Some(
-                OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .truncate(true)
-                    .open(&self.path)?,
-            );
-            self.size = 0;
-            return Ok(());
-        }
-        self.file = Some(
+        self.size = 0;
+        let renamed = rotate_log(&self.path);
+        let opened = if renamed.is_ok() {
             OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(&self.path)?,
-        );
-        self.size = 0;
+                .open(&self.path)
+        } else {
+            OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&self.path)
+        };
+        match opened {
+            Ok(file) => {
+                self.file = Some(file);
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Повторно открывает файл журнала, если прошлый поворот не смог его
+    /// открыть (например, временная ошибка диска/прав).
+    fn reopen_if_needed(&mut self) -> io::Result<()> {
+        if self.file.is_some() {
+            return Ok(());
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)?;
+        let size = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+        self.file = Some(file);
+        self.size = size;
         Ok(())
     }
 }
 
 impl Write for CappedLogWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.reopen_if_needed()?;
         // Поворачиваем журнал до записи, если лимит будет превышен.
         if self.size.saturating_add(buf.len() as u64) > self.max {
             self.rotate()?;
         }
-        let written = self
-            .file
-            .as_mut()
-            .expect("писатель журнала всегда открыт вне поворота")
-            .write(buf)?;
+        let Some(file) = self.file.as_mut() else {
+            return Err(io::Error::other("файл журнала не открыт"));
+        };
+        let written = file.write(buf)?;
         self.size = self.size.saturating_add(written as u64);
         Ok(written)
     }

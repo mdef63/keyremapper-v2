@@ -20,17 +20,14 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use windows::Win32::Foundation::{
-    CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, WAIT_TIMEOUT, WPARAM,
+    HINSTANCE, HWND, LPARAM, LRESULT, WAIT_FAILED, WAIT_TIMEOUT, WPARAM,
 };
-use windows::Win32::System::Threading::CreateEventW;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, HHOOK, KBDLLHOOKSTRUCT, MSG, MsgWaitForMultipleObjects,
-    PeekMessageW, PM_REMOVE, QUEUE_STATUS_FLAGS, SetWindowsHookExW, TranslateMessage,
-    UnhookWindowsHookEx, HC_ACTION, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
-    WM_SYSKEYUP,
+    PeekMessageW, PM_REMOVE, QS_ALLINPUT, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+    HC_ACTION, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
-use windows::core::PCWSTR;
 
 use crate::hook::{HookEvent, PressedKeys, RawDecision, RawKeyDown};
 use crate::hotkey::HotkeySpec;
@@ -304,10 +301,10 @@ pub fn run(
 
         // Low-level hook вызывается в контексте установившего его потока,
         // поэтому этот поток обязан качать сообщения. Цикл — PeekMessage
-        // плюс ожидание с таймаутом: таймаут служит плановой проверкой
-        // hook'а (см. [`refresh_hook`]).
-        let wakeup = CreateEventW(None, false, false, PCWSTR::null())
-            .context("не удалось создать событие цикла проверки hook'а")?;
+        // плюс ожидание с таймаутом: QS_ALLINPUT будит поток на новые
+        // сообщения/ввод (включая доставку hook callback и сообщения трея),
+        // а срабатывание таймаута служит плановой проверкой hook'а
+        // (см. [`refresh_hook`]).
         let mut message = MSG::default();
         loop {
             let mut quit = false;
@@ -323,20 +320,32 @@ pub fn run(
                 break;
             }
             let wait = MsgWaitForMultipleObjects(
-                Some(&[wakeup]),
+                None,
                 false,
                 HOOK_REFRESH_INTERVAL_MS,
-                QUEUE_STATUS_FLAGS(0),
+                QS_ALLINPUT,
             );
             if wait == WAIT_TIMEOUT {
                 refresh_hook();
+            } else if wait == WAIT_FAILED {
+                log::error!("MsgWaitForMultipleObjects завершился с ошибкой");
+                break;
             }
-            // WAIT_OBJECT_0 (пришло сообщение) и прочие результаты —
-            // просто продолжаем цикл: сообщения разбираются сверху.
+            // Возврат по сообщению/вводу — просто продолжаем цикл:
+            // сообщения разбираются сверху.
         }
-        let _ = CloseHandle(wakeup);
 
+        // Снимаем hook до освобождения контекста и просим рабочий поток
+        // завершиться, закрыв канал (sender живёт в HookContext).
+        let handle = HOOK_HANDLE.swap(std::ptr::null_mut(), Ordering::AcqRel);
+        if !handle.is_null() {
+            let _ = UnhookWindowsHookEx(HHOOK(handle));
+        }
         crate::tray::uninstall();
+        let context = CONTEXT.swap(std::ptr::null_mut(), Ordering::AcqRel);
+        if !context.is_null() {
+            drop(Box::from_raw(context));
+        }
     }
 
     Ok(())

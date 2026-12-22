@@ -283,7 +283,7 @@ keyremapper doctor --json
 
 ```
 === Диагностика KeyRemapper ===
-Версия программы: 2.1.0
+Версия программы: 2.0.1
 Конфигурация: C:\...\config.json
   Состояние: OK
   Версия схемы: 3
@@ -552,7 +552,7 @@ GUI-импорт показывает окно **подтверждения** с
 | `settings.date_format` | строка | Формат `%DATE%`. |
 | `settings.time_format` | строка | Формат `%TIME%`. |
 | `settings.theme` | строка | Тема GUI: `system`, `light` или `dark`. |
-| `settings.toggle_hotkey` | строка | Горячая клавиша включения/выключения перехвата, например `"Ctrl+Shift+F12"` (по умолчанию). |
+| `settings.toggle_hotkey` | строка | Горячая клавиша включения/выключения перехвата, например `"Ctrl+Shift+F12"` (по умолчанию). Нужны Ctrl/Alt/Win (либо безопасная клавиша без модификаторов: Insert, PrintScreen, Pause, CapsLock, медиа-клавиши). |
 | `settings.ignore_repeat` | bool | Игнорировать автоповтор при удержании клавиши (по умолчанию `true`). |
 | `settings.tray_notifications` | bool | Показывать уведомление при переключении перехвата (по умолчанию `true`). |
 | `settings.pre_insert_delay_ms` | число | Пауза после нажатия перед вставкой, 0–5000 мс (по умолчанию `0`). |
@@ -863,7 +863,7 @@ F-клавиши: модификаторы удерживаются, клави�
 cargo test --features gui
 ```
 
-Покрыто 275 тестов, в том числе:
+Покрыто 276 тестов, в том числе:
 
 * сериализация/десериализация JSON и сохранение русского текста;
 * миграция конфигов v1/v2 → v3 при чтении (в памяти) и запись схемы v3;
@@ -955,8 +955,10 @@ cargo test --features gui
 keyremapper/
 ├── .cargo/
 │   └── config.toml          # +crt-static для автономного .exe
+├── build.rs                 # подсистема GUI и встроенная иконка exe (Windows)
 ├── Cargo.toml
 ├── config.json              # пример конфигурации
+├── LICENSE                  # MIT
 ├── README.md
 └── src/
     ├── main.rs              # точка входа, разбор CLI

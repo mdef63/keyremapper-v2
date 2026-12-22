@@ -47,9 +47,15 @@ fn embed_icon() {
     type Compiler = fn(&Path, &Path) -> Option<std::path::PathBuf>;
     let target = std::env::var("TARGET").unwrap_or_default();
     let attempts: Vec<(&str, Compiler)> = if target.contains("msvc") {
-        vec![("rc.exe", compile_with_rc), ("windres", compile_with_windres)]
+        vec![
+            ("rc.exe", compile_with_rc),
+            ("windres", compile_with_windres),
+        ]
     } else {
-        vec![("windres", compile_with_windres), ("rc.exe", compile_with_rc)]
+        vec![
+            ("windres", compile_with_windres),
+            ("rc.exe", compile_with_rc),
+        ]
     };
     for (tool, compile) in attempts {
         match compile(&out_dir, &rc_path) {
@@ -96,6 +102,7 @@ fn compile_with_windres(out_dir: &Path, rc_path: &Path) -> Option<std::path::Pat
         .arg("coff")
         .arg("-o")
         .arg(&obj_path)
+        .current_dir(out_dir)
         .status()
         .ok()?;
     if status.success() {
@@ -168,7 +175,9 @@ const CAP_COLOR: [u8; 4] = [0xF6, 0x82, 0x3B, 0xFF];
 const GLYPH_COLOR: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
 
 /// Буква F в растре 5x7.
-const F_GLYPH: [u8; 7] = [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000];
+const F_GLYPH: [u8; 7] = [
+    0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000,
+];
 
 /// Степень суперсемплинга значка: 4×4 подвыборки на пиксель.
 const AA_SAMPLES: i32 = 4;

@@ -155,12 +155,15 @@ pub(super) fn tokenize_log_line(line: &str) -> Vec<LogToken> {
 
 /// Собирает `LayoutJob` с подсветкой журнала: один выбираемый label на всю
 /// видимую текст. Ошибки — полужирным цветом ошибки, остальные — своим цветом.
-fn log_job(filtered: &str, dark: bool) -> egui::text::LayoutJob {
+/// `max_width` ограничивает строки шириной контейнера, чтобы длинные записи
+/// переносились, а не обрезались справа.
+fn log_job(filtered: &str, dark: bool, max_width: f32) -> egui::text::LayoutJob {
     let t = tokens(dark);
     let mono = egui::FontId::monospace(12.5);
-    // Wrap по умолчанию — Infinity: строки не переносятся, вертикальный
-    // ScrollArea прокручивает журнал целиком.
     let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = max_width;
+    // Длинные пути без пробелов тоже переносим, а не теряем за краем.
+    job.wrap.break_anywhere = true;
     for line in filtered.lines() {
         for token in tokenize_log_line(line) {
             let (font_id, color) = match token.kind {
@@ -328,7 +331,12 @@ impl super::GuiApp {
                                 }
                             } else {
                                 // Одна выбираемая метка на весь видимый текст.
-                                ui.label(log_job(&filtered, ui.visuals().dark_mode));
+                                let width = ui.available_width().max(120.0);
+                                ui.label(log_job(
+                                    &filtered,
+                                    ui.visuals().dark_mode,
+                                    width,
+                                ));
                             }
                         });
                 });
