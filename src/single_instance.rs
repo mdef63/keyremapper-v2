@@ -110,9 +110,15 @@ mod windows_extra {
                     let _ = windows::Win32::Foundation::CloseHandle(handle);
                     true
                 }
+                // «Мьютекс не найден» — нормальное состояние (перехват не
+                // запущен). Сравнивать нужно HRESULT с HRESULT: Win32-код 2
+                // приходит как 0x80070002, и сырое сравнение с 2 никогда
+                // не срабатывало — журнал засорялся предупреждениями.
                 Err(err)
-                    if err.code().0
-                        == windows::Win32::Foundation::ERROR_FILE_NOT_FOUND.0 as i32 =>
+                    if err.code()
+                        == windows::core::HRESULT::from_win32(
+                            windows::Win32::Foundation::ERROR_FILE_NOT_FOUND.0,
+                        ) =>
                 {
                     false
                 }
@@ -202,6 +208,19 @@ mod extra_tests {
         // В срезах тестов перехват не запущен; функция обязана отвечать,
         // а не паниковать (может вернуть false).
         let _ = super::is_running();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn not_found_is_hresult_not_raw_win32_code() {
+        // «Мьютекс не найден» приходит как HRESULT 0x80070002, а не как
+        // сырой Win32-код 2: сравнение с сырым кодом никогда не срабатывает
+        // и «нормальное» состояние попадало в ветку предупреждения.
+        use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+        let mapped = windows::core::HRESULT::from_win32(ERROR_FILE_NOT_FOUND.0);
+        let err = windows::core::Error::from_hresult(mapped);
+        assert_eq!(err.code(), mapped);
+        assert_ne!(err.code().0, ERROR_FILE_NOT_FOUND.0 as i32);
     }
 
     #[test]
