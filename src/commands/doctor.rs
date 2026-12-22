@@ -197,6 +197,48 @@ pub(super) fn build_json_report(input: &DoctorInput) -> (serde_json::Value, usiz
     (value, problems)
 }
 
+/// Раскрашивает строку текстового отчёта для вывода в терминал.
+///
+/// `build_report` остаётся «плоским» (тесты сопоставляют обычные подстроки):
+/// цвет применяется только при печати и только когда `color` включён.
+fn colorize_report_line(line: &str, color: bool) -> String {
+    if !color {
+        return line.to_string();
+    }
+    let c = |text: &str, codes: &str| console::colorize(true, text, codes);
+    if line.starts_with("=== Диагностика") {
+        return c(line, "1;36");
+    }
+    if line.contains("ОШИБКА") {
+        return line.replace("ОШИБКА", &c("ОШИБКА", "1;31"));
+    }
+    if line.starts_with("Итог: проблем не найдено.") {
+        return c(line, "1;32");
+    }
+    if line.starts_with("Итог: обнаружено проблем") {
+        return c(line, "1;33");
+    }
+    if line.contains("миграция в памяти") {
+        return c(line, "33");
+    }
+    if line.contains("Состояние: OK") {
+        return line.replace("OK", &c("OK", "32"));
+    }
+    if line.contains("Автозапуск: включён") {
+        return line.replace("включён", &c("включён", "32"));
+    }
+    if line.contains("Автозапуск: выключен") {
+        return line.replace("выключен", &c("выключен", "2"));
+    }
+    // Пути в строках «Конфигурация:» и «Журнал:» — приглушённые.
+    for prefix in ["Конфигурация: ", "Журнал: "] {
+        if let Some(rest) = line.strip_prefix(prefix) {
+            return format!("{prefix}{}", c(rest, "2"));
+        }
+    }
+    line.to_string()
+}
+
 /// Человекочитаемый размер файла: байты, килобайты или мегабайты
 /// (разделитель — точка).
 pub(super) fn format_size(bytes: u64) -> String {
@@ -230,9 +272,13 @@ pub fn execute(config: Option<&Path>, profile: Option<&str>, json: bool) -> Resu
         return Ok(problems == 0);
     }
     let (lines, problems) = build_report(&input);
+    // Цветной слой печати: строки отчёта «плоские», раскраска — только здесь.
+    let color = console::supports_color();
+    console::print_line(&console::rule(48));
     for line in &lines {
-        console::print_line(line);
+        console::print_line(&colorize_report_line(line, color));
     }
+    console::print_line(&console::rule(48));
     Ok(problems == 0)
 }
 
@@ -326,6 +372,40 @@ mod tests {
         assert!(baks.is_empty(), "doctor --json не создаёт .bak");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn colorize_report_line_is_identity_without_color() {
+        let lines = [
+            "=== Диагностика KeyRemapper ===",
+            "  Состояние: OK",
+            "  Состояние: ОШИБКА — файл повреждён: x",
+            "  Версия схемы: 3 (файл: 2 → миграция в памяти)",
+            "Итог: проблем не найдено.",
+            "Конфигурация: C:\\x\\config.json",
+        ];
+        for line in lines {
+            assert_eq!(colorize_report_line(line, false), line);
+        }
+    }
+
+    #[test]
+    fn colorize_report_line_wraps_with_ansi() {
+        let colored = colorize_report_line("  Состояние: ОШИБКА — файл повреждён: x", true);
+        assert!(colored.contains("\x1b[1;31mОШИБКА\x1b[0m"), "{colored:?}");
+        let ok = colorize_report_line("  Состояние: OK", true);
+        assert!(ok.contains("\x1b[32mOK\x1b[0m"), "{ok:?}");
+        let path = colorize_report_line("Конфигурация: C:\\x", true);
+        assert!(path.contains("\x1b[2mC:\\x\x1b[0m"), "{path:?}");
+        let header = colorize_report_line("=== Диагностика KeyRemapper ===", true);
+        assert!(header.starts_with("\x1b[1;36m"), "{header:?}");
+        let fine = colorize_report_line("Итог: проблем не найдено.", true);
+        assert!(fine.starts_with("\x1b[1;32m"), "{fine:?}");
+        let migration = colorize_report_line("  Версия схемы: 3 (миграция в памяти)", true);
+        assert!(migration.starts_with("\x1b[33m"), "{migration:?}");
+        // Обычная строка без маркеров остаётся без кодов.
+        let plain = colorize_report_line("  Файл ещё не создан", true);
+        assert_eq!(plain, "  Файл ещё не создан");
     }
 
     #[test]

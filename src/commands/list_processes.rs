@@ -17,7 +17,7 @@ pub fn execute(config_path: Option<&Path>, profile: Option<&str>) -> Result<()> 
             config
         }
         Err(err) => {
-            console::print_line(&format!("Ошибка: {err:#}"));
+            console::print_line(&console::red(&format!("Ошибка: {err:#}")));
             return Ok(());
         }
     };
@@ -27,7 +27,9 @@ pub fn execute(config_path: Option<&Path>, profile: Option<&str>) -> Result<()> 
     let processes = match process_info::default_provider().running_processes() {
         Ok(processes) => processes,
         Err(err) => {
-            console::print_line(&format!("Не удалось получить список процессов: {err:#}"));
+            console::print_line(&console::red(&format!(
+                "Не удалось получить список процессов: {err:#}"
+            )));
             return Ok(());
         }
     };
@@ -65,7 +67,7 @@ pub fn execute(config_path: Option<&Path>, profile: Option<&str>) -> Result<()> 
         print_current_filters(&config);
     }
 
-    console::print_line("Готово.");
+    console::print_line(&console::green("Готово."));
     Ok(())
 }
 
@@ -78,7 +80,8 @@ fn add_process(config: &mut Config, entry: &ProcessEntry, path: &Path) {
 
     if already_present {
         console::print_line(&format!(
-            "Процесс {} уже есть в списке целевых.",
+            "{} {}",
+            console::yellow("Процесс уже есть в списке целевых:"),
             entry.name
         ));
         return;
@@ -88,21 +91,24 @@ fn add_process(config: &mut Config, entry: &ProcessEntry, path: &Path) {
     filter.path = entry.path.clone();
 
     config.target_processes.push(filter);
-    console::print_line(&format!("Добавлен процесс: {} (PID {})", entry.name, entry.pid));
+    console::print_line(&console::green(&format!(
+        "Добавлен процесс: {} (PID {})",
+        entry.name, entry.pid
+    )));
 
     if let Err(err) = Config::save_atomic(path, config) {
-        console::print_line(&format!("Не удалось сохранить конфигурацию: {err:#}"));
+        console::print_line(&console::red(&format!("Не удалось сохранить конфигурацию: {err:#}")));
         config.target_processes.pop();
     } else {
-        console::print_line("Конфигурация сохранена.");
+        console::print_line(&console::green("Конфигурация сохранена."));
     }
 }
 
 fn print_current_filters(config: &Config) {
     console::print_line("");
-    console::print_line("=== Текущие целевые процессы ===");
+    console::print_line(&console::bold("=== Текущие целевые процессы ==="));
     if config.target_processes.is_empty() {
-        console::print_line("Список пуст — перехват работает глобально.");
+        console::print_line(&console::dim("Список пуст — перехват работает глобально."));
     } else {
         for (index, filter) in config.target_processes.iter().enumerate() {
             console::print_line(&format!("  {}. {}", index + 1, filter.describe()));
@@ -112,12 +118,16 @@ fn print_current_filters(config: &Config) {
 
 pub(crate) fn print_processes(processes: &[ProcessEntry]) {
     console::print_line("");
-    console::print_line("=== Запущенные процессы ===");
+    console::print_line(&console::bold("=== Запущенные процессы ==="));
+    // Выравнивание — до обёртки в ANSI: коды цвета не должны ломать колонки.
     console::print_line(&format!(
-        "{:<4} {:<8} {:<32} {}",
-        "№", "PID", "Имя", "Путь"
+        "{} {} {} {}",
+        console::cyan(&format!("{:<4}", "№")),
+        console::cyan(&format!("{:<8}", "PID")),
+        console::cyan(&format!("{:<32}", "Имя")),
+        console::cyan("Путь")
     ));
-    console::print_line(&"-".repeat(100));
+    console::print_line(&console::rule(100));
 
     for (index, entry) in processes.iter().enumerate() {
         let path = entry
@@ -130,12 +140,12 @@ pub(crate) fn print_processes(processes: &[ProcessEntry]) {
             index + 1,
             entry.pid,
             truncate(&entry.name, 32),
-            path
+            console::dim(&path)
         ));
     }
 
     console::print_line("");
-    console::print_line(&format!("Всего процессов: {}", processes.len()));
+    console::print_line(&console::dim(&format!("Всего процессов: {}", processes.len())));
 }
 
 fn shorten_path(path: &str) -> String {
