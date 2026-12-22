@@ -169,6 +169,13 @@ pub enum HotkeyKey {
     PrintScreen,
     Pause,
     CapsLock,
+    VolumeMute,
+    VolumeDown,
+    VolumeUp,
+    MediaNextTrack,
+    MediaPrevTrack,
+    MediaPlayPause,
+    MediaStop,
     A,
     B,
     C,
@@ -220,7 +227,7 @@ pub enum HotkeyKey {
 }
 
 impl HotkeyKey {
-    pub const ALL: [HotkeyKey; 66] = [
+    pub const ALL: [HotkeyKey; 73] = [
         HotkeyKey::Tab,
         HotkeyKey::Enter,
         HotkeyKey::Escape,
@@ -239,6 +246,13 @@ impl HotkeyKey {
         HotkeyKey::PrintScreen,
         HotkeyKey::Pause,
         HotkeyKey::CapsLock,
+        HotkeyKey::VolumeMute,
+        HotkeyKey::VolumeDown,
+        HotkeyKey::VolumeUp,
+        HotkeyKey::MediaNextTrack,
+        HotkeyKey::MediaPrevTrack,
+        HotkeyKey::MediaPlayPause,
+        HotkeyKey::MediaStop,
         HotkeyKey::A,
         HotkeyKey::B,
         HotkeyKey::C,
@@ -310,6 +324,13 @@ impl HotkeyKey {
             HotkeyKey::PrintScreen => "PrintScreen",
             HotkeyKey::Pause => "Pause",
             HotkeyKey::CapsLock => "CapsLock",
+            HotkeyKey::VolumeMute => "VolumeMute",
+            HotkeyKey::VolumeDown => "VolumeDown",
+            HotkeyKey::VolumeUp => "VolumeUp",
+            HotkeyKey::MediaNextTrack => "MediaNextTrack",
+            HotkeyKey::MediaPrevTrack => "MediaPrevTrack",
+            HotkeyKey::MediaPlayPause => "MediaPlayPause",
+            HotkeyKey::MediaStop => "MediaStop",
             HotkeyKey::A => "A",
             HotkeyKey::B => "B",
             HotkeyKey::C => "C",
@@ -382,6 +403,13 @@ impl HotkeyKey {
             HotkeyKey::PrintScreen => 0x2C,
             HotkeyKey::Pause => 0x13,
             HotkeyKey::CapsLock => 0x14,
+            HotkeyKey::VolumeMute => 0xAD,
+            HotkeyKey::VolumeDown => 0xAE,
+            HotkeyKey::VolumeUp => 0xAF,
+            HotkeyKey::MediaNextTrack => 0xB0,
+            HotkeyKey::MediaPrevTrack => 0xB1,
+            HotkeyKey::MediaStop => 0xB2,
+            HotkeyKey::MediaPlayPause => 0xB3,
             HotkeyKey::A => 0x41,
             HotkeyKey::B => 0x42,
             HotkeyKey::C => 0x43,
@@ -455,6 +483,13 @@ impl HotkeyKey {
             HotkeyKey::PrintScreen => enigo::Key::Snapshot,
             HotkeyKey::Pause => enigo::Key::Pause,
             HotkeyKey::CapsLock => enigo::Key::CapsLock,
+            HotkeyKey::VolumeMute => enigo::Key::VolumeMute,
+            HotkeyKey::VolumeDown => enigo::Key::VolumeDown,
+            HotkeyKey::VolumeUp => enigo::Key::VolumeUp,
+            HotkeyKey::MediaNextTrack => enigo::Key::MediaNextTrack,
+            HotkeyKey::MediaPrevTrack => enigo::Key::MediaPrevTrack,
+            HotkeyKey::MediaPlayPause => enigo::Key::MediaPlayPause,
+            HotkeyKey::MediaStop => enigo::Key::MediaStop,
             HotkeyKey::A => enigo::Key::A,
             HotkeyKey::B => enigo::Key::B,
             HotkeyKey::C => enigo::Key::C,
@@ -2302,6 +2337,22 @@ mod tests {
         assert_eq!(HotkeyKey::PrintScreen.to_enigo(), enigo::Key::Snapshot);
         assert_eq!(HotkeyKey::Pause.to_enigo(), enigo::Key::Pause);
         assert_eq!(HotkeyKey::CapsLock.to_enigo(), enigo::Key::CapsLock);
+        assert_eq!(HotkeyKey::VolumeMute.to_enigo(), enigo::Key::VolumeMute);
+        assert_eq!(HotkeyKey::VolumeDown.to_enigo(), enigo::Key::VolumeDown);
+        assert_eq!(HotkeyKey::VolumeUp.to_enigo(), enigo::Key::VolumeUp);
+        assert_eq!(
+            HotkeyKey::MediaNextTrack.to_enigo(),
+            enigo::Key::MediaNextTrack
+        );
+        assert_eq!(
+            HotkeyKey::MediaPrevTrack.to_enigo(),
+            enigo::Key::MediaPrevTrack
+        );
+        assert_eq!(
+            HotkeyKey::MediaPlayPause.to_enigo(),
+            enigo::Key::MediaPlayPause
+        );
+        assert_eq!(HotkeyKey::MediaStop.to_enigo(), enigo::Key::MediaStop);
         assert_eq!(Modifier::Ctrl.to_enigo(), enigo::Key::Control);
         assert_eq!(Modifier::Win.to_enigo(), enigo::Key::Meta);
         // Отображение инъективно: разные клавиши — разные коды enigo.
@@ -2316,7 +2367,7 @@ mod tests {
 
     #[test]
     fn insert_vk_and_title() {
-        assert_eq!(HotkeyKey::ALL.len(), 66);
+        assert_eq!(HotkeyKey::ALL.len(), 73);
         assert_eq!(HotkeyKey::Insert.vk(), 0x2D);
         assert_eq!(HotkeyKey::Insert.title(), "Insert");
         assert_eq!(HotkeyKey::PrintScreen.vk(), 0x2C);
@@ -2325,6 +2376,50 @@ mod tests {
         assert_eq!(HotkeyKey::Pause.title(), "Pause");
         assert_eq!(HotkeyKey::CapsLock.vk(), 0x14);
         assert_eq!(HotkeyKey::CapsLock.title(), "CapsLock");
+    }
+
+    #[test]
+    fn media_keys_vk_titles() {
+        assert_eq!(HotkeyKey::VolumeMute.vk(), 0xAD);
+        assert_eq!(HotkeyKey::VolumeMute.title(), "VolumeMute");
+        assert_eq!(HotkeyKey::VolumeDown.vk(), 0xAE);
+        assert_eq!(HotkeyKey::VolumeDown.title(), "VolumeDown");
+        assert_eq!(HotkeyKey::VolumeUp.vk(), 0xAF);
+        assert_eq!(HotkeyKey::VolumeUp.title(), "VolumeUp");
+        assert_eq!(HotkeyKey::MediaNextTrack.vk(), 0xB0);
+        assert_eq!(HotkeyKey::MediaNextTrack.title(), "MediaNextTrack");
+        assert_eq!(HotkeyKey::MediaPrevTrack.vk(), 0xB1);
+        assert_eq!(HotkeyKey::MediaPrevTrack.title(), "MediaPrevTrack");
+        assert_eq!(HotkeyKey::MediaStop.vk(), 0xB2);
+        assert_eq!(HotkeyKey::MediaStop.title(), "MediaStop");
+        assert_eq!(HotkeyKey::MediaPlayPause.vk(), 0xB3);
+        assert_eq!(HotkeyKey::MediaPlayPause.title(), "MediaPlayPause");
+        // Все семь присутствуют в ALL.
+        for key in [
+            HotkeyKey::VolumeMute,
+            HotkeyKey::VolumeDown,
+            HotkeyKey::VolumeUp,
+            HotkeyKey::MediaNextTrack,
+            HotkeyKey::MediaPrevTrack,
+            HotkeyKey::MediaPlayPause,
+            HotkeyKey::MediaStop,
+        ] {
+            assert!(HotkeyKey::ALL.contains(&key), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn media_keys_serialize_to_snake_case() {
+        assert_eq!(
+            serde_json::to_string(&HotkeyKey::VolumeUp).unwrap(),
+            "\"volume_up\""
+        );
+        assert_eq!(
+            serde_json::to_string(&HotkeyKey::MediaPlayPause).unwrap(),
+            "\"media_play_pause\""
+        );
+        let key: HotkeyKey = serde_json::from_str("\"media_next_track\"").unwrap();
+        assert_eq!(key, HotkeyKey::MediaNextTrack);
     }
 
     #[test]
@@ -2899,6 +2994,49 @@ mod tests {
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(config.extra_trigger_error(0), None);
         assert_eq!(config.extra_trigger_error(1), None);
+    }
+
+    #[test]
+    fn media_keys_allowed_in_extra_triggers() {
+        // Медиа-клавиши допустимы без модификаторов и с Ctrl+Alt.
+        let mut config = Config::default();
+        config.extra_remappings.push(ExtraRemapping {
+            keys: "MediaPlayPause".to_string(),
+            remapping: Remapping::Text {
+                value: "play".to_string(),
+            },
+        });
+        config.extra_remappings.push(ExtraRemapping {
+            keys: "VolumeUp".to_string(),
+            remapping: Remapping::Text {
+                value: "up".to_string(),
+            },
+        });
+        config.extra_remappings.push(ExtraRemapping {
+            keys: "Ctrl+Alt+VolumeUp".to_string(),
+            remapping: Remapping::Text {
+                value: "up".to_string(),
+            },
+        });
+        let issues = config.validate_all();
+        assert!(issues.is_empty(), "{issues:?}");
+
+        // С модификатором Shift медиа-клавиша недопустима.
+        let mut config = Config::default();
+        config.extra_remappings.push(ExtraRemapping {
+            keys: "Shift+VolumeUp".to_string(),
+            remapping: Remapping::Text {
+                value: "up".to_string(),
+            },
+        });
+        let issues = config.validate_all();
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].path, "extra_remappings[0].keys");
+        assert!(
+            issues[0].message.contains("должно содержать"),
+            "{}",
+            issues[0].message
+        );
     }
 
     #[test]

@@ -995,7 +995,7 @@ impl super::GuiApp {
         }
         hint(
             ui,
-            "Нужен Ctrl, Alt или Win; без модификаторов допустимы только Insert, PrintScreen, Pause и CapsLock. Клавиши F1–F12 настраиваются в основной сетке.",
+            "Нужен Ctrl, Alt или Win; без модификаторов допустимы только Insert, PrintScreen, Pause, CapsLock и медиа-клавиши (VolumeMute, VolumeDown, VolumeUp, MediaNextTrack, MediaPrevTrack, MediaPlayPause, MediaStop). Клавиши F1–F12 настраиваются в основной сетке.",
         );
 
         let mut draft = self.state.extra_draft_mut(index).clone();

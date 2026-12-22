@@ -364,6 +364,10 @@ keyremapper doctor --profile game
     {
       "keys": "Ctrl+Alt+K",
       "remapping": { "type": "text", "value": "Дополнительное сочетание работает" }
+    },
+    {
+      "keys": "MediaPlayPause",
+      "remapping": { "type": "text", "value": "Медиа-клавиша без модификаторов" }
     }
   ]
 }
@@ -372,7 +376,9 @@ keyremapper doctor --profile game
 Правила триггера (`keys`):
 
 * в сочетании должен быть **Ctrl, Alt или Win**; без модификаторов допустимы
-  только `Insert`, `PrintScreen`, `Pause` и `CapsLock`;
+  только `Insert`, `PrintScreen`, `Pause`, `CapsLock` и медиа-клавиши
+  (`VolumeMute`, `VolumeDown`, `VolumeUp`, `MediaNextTrack`, `MediaPrevTrack`,
+  `MediaPlayPause`, `MediaStop`);
 * клавиши **F1–F12** в сочетаниях запрещены — они настраиваются в основной сетке;
 * зарезервированные Windows сочетания (`Ctrl+Alt+Del`, `Win+L`,
   `Ctrl+Shift+Esc`) запрещены;
@@ -400,7 +406,13 @@ keyremapper doctor --profile game
 цифры `0`…`9`, `tab`, `enter`, `esc`, `space`, стрелки, `home`, `end`,
 `pageup`, `pagedown`, `insert` (алиас `ins`), `print_screen` (алиасы
 `printscreen`, `prtsc`, `prtscn`, `snapshot`), `pause`, `caps_lock`
-(алиасы `capslock`, `caps`); в шагах последовательности также `f1`…`f12`.
+(алиасы `capslock`, `caps`), медиа-клавиши: `volume_mute` (алиасы `volumemute`,
+`vol_mute`, `mute`), `volume_down` (алиасы `volumedown`, `vol_down`, `voldown`),
+`volume_up` (алиасы `volumeup`, `vol_up`, `volup`), `media_next_track`
+(алиасы `medianexttrack`, `media_next`, `next_track`), `media_prev_track`
+(алиасы `mediaprevtrack`, `media_prev`, `prev_track`), `media_play_pause`
+(алиасы `mediaplaypause`, `media_play`, `play_pause`), `media_stop`
+(алиас `mediastop`); в шагах последовательности также `f1`…`f12`.
 
 ---
 
@@ -578,6 +590,9 @@ GUI-импорт показывает окно **подтверждения** с
 Действие `hotkey` (`"type": "hotkey"`) нажимает сочетание клавиш вместо
 F-клавиши: модификаторы удерживаются, клавиша нажимается, затем всё
 отпускается в обратном порядке.
+
+Медиа-клавиши (громкость, play/pause, следующий/предыдущий трек, стоп)
+доступны в действии `hotkey` и в шагах `key`/`hotkey` последовательностей.
 
 Действие `launch` (`"type": "launch"`) открывает указанный путь средствами
 оболочки Windows (`ShellExecuteW`, операция `open`): это может быть
@@ -837,7 +852,7 @@ F-клавиши: модификаторы удерживаются, клави�
 cargo test --features gui
 ```
 
-Покрыто 241 тест, в том числе:
+Покрыто 245 тестов, в том числе:
 
 * сериализация/десериализация JSON и сохранение русского текста;
 * миграция конфигов v1/v2 → v3 при чтении (в памяти) и запись схемы v3;
@@ -896,6 +911,10 @@ cargo test --features gui
 * отчёт `doctor`: `format_size` (Б/КБ/МБ), валидный конфиг, пометка миграции
   v2 → v3, отсутствующий файл, невалидный и битый конфиг, ошибка проверки
   автозапуска и итоговый счётчик проблем;
+* медиа-клавиши: VK-коды и подписи всех семи клавиш, сериализация в
+  `snake_case`, разбор алиасов (`mute`, `vol_up`, `play_pause` и т. д.),
+  каноническая метка сочетания, разрешение без модификаторов в
+  дополнительных сочетаниях и запрет с `Shift`;
 * журнал: хвост в 200 строк (`tail_lines`), фильтрация по тексту и уровню
   (`filter_log`/`line_level`), расписание автообновления (`auto_refresh_due`);
 * откат полужирного шрифта: при отсутствии `seguisb.ttf` используется

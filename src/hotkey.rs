@@ -134,6 +134,19 @@ fn key_from_name(name: &str) -> Option<HotkeyKey> {
         }
         "pause" => Some(HotkeyKey::Pause),
         "capslock" | "caps_lock" | "caps" => Some(HotkeyKey::CapsLock),
+        "volume_mute" | "volumemute" | "vol_mute" | "mute" => Some(HotkeyKey::VolumeMute),
+        "volume_down" | "volumedown" | "vol_down" | "voldown" => Some(HotkeyKey::VolumeDown),
+        "volume_up" | "volumeup" | "vol_up" | "volup" => Some(HotkeyKey::VolumeUp),
+        "media_next_track" | "medianexttrack" | "media_next" | "next_track" => {
+            Some(HotkeyKey::MediaNextTrack)
+        }
+        "media_prev_track" | "mediaprevtrack" | "media_prev" | "prev_track" => {
+            Some(HotkeyKey::MediaPrevTrack)
+        }
+        "media_play_pause" | "mediaplaypause" | "media_play" | "play_pause" => {
+            Some(HotkeyKey::MediaPlayPause)
+        }
+        "media_stop" | "mediastop" => Some(HotkeyKey::MediaStop),
         "f1" => Some(HotkeyKey::F1),
         "f2" => Some(HotkeyKey::F2),
         "f3" => Some(HotkeyKey::F3),
@@ -195,11 +208,18 @@ pub fn any_modifier_down(is_down: &dyn Fn(u32) -> bool) -> bool {
 }
 
 /// Клавиши, допустимые без модификаторов.
-const SAFE_BARE_KEYS: [HotkeyKey; 4] = [
+const SAFE_BARE_KEYS: [HotkeyKey; 11] = [
     HotkeyKey::Insert,
     HotkeyKey::PrintScreen,
     HotkeyKey::Pause,
     HotkeyKey::CapsLock,
+    HotkeyKey::VolumeMute,
+    HotkeyKey::VolumeDown,
+    HotkeyKey::VolumeUp,
+    HotkeyKey::MediaNextTrack,
+    HotkeyKey::MediaPrevTrack,
+    HotkeyKey::MediaPlayPause,
+    HotkeyKey::MediaStop,
 ];
 
 fn is_function_key(key: HotkeyKey) -> bool {
@@ -258,7 +278,7 @@ pub fn validate_extra_trigger(spec: &HotkeySpec) -> Result<(), String> {
     if spec.modifiers.is_empty() && SAFE_BARE_KEYS.contains(&spec.key) {
         return Ok(());
     }
-    Err("сочетание должно содержать Ctrl, Alt или Win (без модификаторов допустимы только Insert, PrintScreen, Pause и CapsLock)".to_string())
+    Err("сочетание должно содержать Ctrl, Alt или Win (без модификаторов допустимы только Insert, PrintScreen, Pause, CapsLock и медиа-клавиши: VolumeMute, VolumeDown, VolumeUp, MediaNextTrack, MediaPrevTrack, MediaPlayPause, MediaStop)".to_string())
 }
 
 #[cfg(test)]
@@ -353,6 +373,37 @@ mod tests {
     }
 
     #[test]
+    fn parses_media_key_aliases() {
+        assert_eq!(
+            parse_hotkey("volumeup").unwrap().key,
+            HotkeyKey::VolumeUp
+        );
+        assert_eq!(parse_hotkey("vol_up").unwrap().key, HotkeyKey::VolumeUp);
+        assert_eq!(parse_hotkey("mute").unwrap().key, HotkeyKey::VolumeMute);
+        assert_eq!(
+            parse_hotkey("media_next").unwrap().key,
+            HotkeyKey::MediaNextTrack
+        );
+        assert_eq!(
+            parse_hotkey("prev_track").unwrap().key,
+            HotkeyKey::MediaPrevTrack
+        );
+        assert_eq!(
+            parse_hotkey("play_pause").unwrap().key,
+            HotkeyKey::MediaPlayPause
+        );
+        assert_eq!(
+            parse_hotkey("media_stop").unwrap().key,
+            HotkeyKey::MediaStop
+        );
+
+        assert_eq!(
+            parse_hotkey("alt+ctrl+volumeup").unwrap().canonical_label(),
+            "Ctrl+Alt+VolumeUp"
+        );
+    }
+
+    #[test]
     fn modifiers_match_requires_exact_modifiers() {
         let spec = parse_hotkey("Ctrl+Alt+K").unwrap();
         let ctrl_alt = |vk: u32| matches!(vk, 0x11 | 0xA2 | 0xA3 | 0x12 | 0xA4 | 0xA5);
@@ -404,6 +455,13 @@ mod tests {
             "PrintScreen",
             "Pause",
             "CapsLock",
+            "VolumeMute",
+            "VolumeDown",
+            "VolumeUp",
+            "MediaNextTrack",
+            "MediaPrevTrack",
+            "MediaPlayPause",
+            "MediaStop",
         ] {
             let spec = parse_hotkey(combo).unwrap();
             assert!(
@@ -416,6 +474,8 @@ mod tests {
             ("A", "должно содержать"),
             ("Shift+A", "должно содержать"),
             ("Shift+Insert", "должно содержать"),
+            ("Shift+VolumeUp", "должно содержать"),
+            ("Shift+MediaPlayPause", "должно содержать"),
             ("Tab", "должно содержать"),
             ("F5", "настраиваются в основной сетке"),
             ("Ctrl+F5", "настраиваются в основной сетке"),
