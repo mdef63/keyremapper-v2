@@ -481,9 +481,9 @@ mod tests {
 
     #[test]
     fn reset_keys_and_keep_keys_lists_are_sane() {
-        assert!(RESET_KEYS.contains(&VK_BACK) == false);
-        assert!(RESET_KEYS.contains(&VK_RETURN) == false);
-        assert!(RESET_KEYS.contains(&VK_SHIFT) == false);
+        assert!(!RESET_KEYS.contains(&VK_BACK));
+        assert!(!RESET_KEYS.contains(&VK_RETURN));
+        assert!(!RESET_KEYS.contains(&VK_SHIFT));
         assert!(KEEP_KEYS.contains(&VK_SHIFT));
     }
 

@@ -82,7 +82,7 @@ pub enum HookEvent {
 
 /// Сопоставляет виртуальный код клавиши с [`KeyId`].
 fn vk_to_key_id(vk: u32) -> Option<KeyId> {
-    if vk < VK_F1 || vk > VK_F12 {
+    if !(VK_F1..=VK_F12).contains(&vk) {
         return None;
     }
     KeyId::from_index((vk - VK_F1) as usize)
@@ -204,7 +204,7 @@ pub fn run(
         let config = Arc::clone(&shared);
         let provider = Arc::clone(&provider);
         let hotstring_state = Arc::new(Mutex::new(crate::hotstring::HotstringState::default()));
-        return crate::kbdhook::run(
+        crate::kbdhook::run(
             move |raw: RawKeyDown| -> RawDecision {
                 raw_key_handler(raw, &hotstring_state, &config, provider.as_ref())
             },
@@ -213,7 +213,7 @@ pub fn run(
             Arc::clone(&hotkey_spec),
             Arc::clone(&tray_notifications),
             config_path.to_path_buf(),
-        );
+        )
     }
 
     // На остальных платформах rdev только наблюдает и пропускает нажатия дальше;
