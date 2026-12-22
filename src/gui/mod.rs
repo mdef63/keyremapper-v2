@@ -872,7 +872,9 @@ fn spawn_interception(
 /// Строки предпросмотра импорта: файл, версия, счётчики разделов.
 pub(super) fn import_preview_lines(config: &Config, source_version: Option<u64>) -> Vec<String> {
     let version_line = match source_version {
-        Some(1) => "Версия схемы в файле: 1 — будет обновлена до 2 при сохранении.".to_string(),
+        Some(v @ (1 | 2)) => {
+            format!("Версия схемы в файле: {v} — будет обновлена до 3 при сохранении.")
+        }
         Some(v) => format!("Версия схемы: {v}"),
         None => "Версия схемы: не указана".to_string(),
     };
@@ -1502,12 +1504,14 @@ mod tests {
         assert!(joined.contains("Целевых процессов: 1"), "{joined}");
         assert!(joined.contains("Исключённых процессов: 1"), "{joined}");
         assert!(joined.contains("Правил профилей: 1"), "{joined}");
-        assert!(joined.contains("1 — будет обновлена до 2"), "{joined}");
+        assert!(joined.contains("1 — будет обновлена до 3"), "{joined}");
 
         let joined2 = import_preview_lines(&config, Some(2)).join("\n");
-        assert!(joined2.contains("Версия схемы: 2"), "{joined2}");
-        let joined3 = import_preview_lines(&config, None).join("\n");
-        assert!(joined3.contains("Версия схемы: не указана"), "{joined3}");
+        assert!(joined2.contains("2 — будет обновлена до 3"), "{joined2}");
+        let joined3 = import_preview_lines(&config, Some(3)).join("\n");
+        assert!(joined3.contains("Версия схемы: 3"), "{joined3}");
+        let joined4 = import_preview_lines(&config, None).join("\n");
+        assert!(joined4.contains("Версия схемы: не указана"), "{joined4}");
     }
 
     #[test]
@@ -1537,6 +1541,9 @@ mod tests {
             steps: Vec::new(),
             hotkey_modifiers: Vec::new(),
             hotkey_key: HotkeyKey::Tab,
+            launch_path: String::new(),
+            launch_args: String::new(),
+            launch_working_dir: String::new(),
         }
     }
 
@@ -1633,6 +1640,55 @@ mod tests {
         draft.special_value = "₽".to_string();
         draft.normalize();
         assert_eq!(draft.action_type, ActionType::Text);
+    }
+
+    #[test]
+    fn launch_draft_roundtrip_and_empty_path() {
+        let mut draft = KeyDraft::new();
+        draft.action_type = ActionType::Launch;
+        draft.launch_path = "  notepad.exe ".to_string();
+        draft.launch_args = "   ".to_string();
+        assert_eq!(
+            draft.to_remapping(),
+            Some(Remapping::Launch {
+                path: "notepad.exe".to_string(),
+                args: None,
+                working_dir: None,
+            })
+        );
+
+        draft.launch_args = " --new-window ".to_string();
+        draft.launch_working_dir = "C:\\Tools".to_string();
+        assert_eq!(
+            draft.to_remapping(),
+            Some(Remapping::Launch {
+                path: "notepad.exe".to_string(),
+                args: Some("--new-window".to_string()),
+                working_dir: Some("C:\\Tools".to_string()),
+            })
+        );
+
+        // Пустой путь — «не назначено», даже если тип выбран явно.
+        let mut empty = KeyDraft::new();
+        empty.action_type = ActionType::Launch;
+        empty.launch_path = "   ".to_string();
+        assert_eq!(empty.to_remapping(), None);
+
+        // Непроставленный путь определяет тип при normalize.
+        let mut inferred = KeyDraft::new();
+        inferred.launch_path = "notepad.exe".to_string();
+        inferred.normalize();
+        assert_eq!(inferred.action_type, ActionType::Launch);
+
+        let draft = KeyDraft::from_remapping(Some(&Remapping::Launch {
+            path: "notepad.exe".to_string(),
+            args: Some("--new-window".to_string()),
+            working_dir: None,
+        }));
+        assert_eq!(draft.action_type, ActionType::Launch);
+        assert_eq!(draft.launch_path, "notepad.exe");
+        assert_eq!(draft.launch_args, "--new-window");
+        assert!(draft.launch_working_dir.is_empty());
     }
 
     #[test]
@@ -1753,13 +1809,24 @@ mod tests {
                     value: "c".to_string(),
                 },
             },
+            // Пустая строка с запуском и пустым путём остаётся — удаляются
+            // только пустые заготовки текста.
+            ExtraRemapping {
+                keys: "  ".to_string(),
+                remapping: Remapping::Launch {
+                    path: String::new(),
+                    args: None,
+                    working_dir: None,
+                },
+            },
         ];
         normalize_extra_rows(&mut extras);
-        assert_eq!(extras.len(), 4);
+        assert_eq!(extras.len(), 5);
         assert_eq!(extras[0].keys, "Ctrl+Alt+K");
         assert_eq!(extras[1].keys, String::new());
         assert_eq!(extras[2].keys, "bad+");
         assert_eq!(extras[3].keys, "Ctrl+Shift+Alt+K");
+        assert_eq!(extras[4].keys, String::new());
     }
 
     #[test]

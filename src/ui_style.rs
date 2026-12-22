@@ -377,6 +377,14 @@ pub fn remapping_badge(remapping: &Remapping) -> String {
             }
             badge
         }
+        Remapping::Launch { path, .. } => {
+            let mut badge = String::from("Запуск: ");
+            badge.push_str(&path.chars().take(12).collect::<String>());
+            if path.chars().count() > 12 {
+                badge.push('…');
+            }
+            badge
+        }
     }
 }
 
@@ -437,6 +445,7 @@ pub fn action_strip_color(remapping: Option<&Remapping>) -> Color32 {
         Some(Remapping::DateTime { .. }) => DATETIME_STRIP,
         Some(Remapping::Sequence { .. }) => SEQUENCE_STRIP,
         Some(Remapping::Hotkey { .. }) => ACCENT,
+        Some(Remapping::Launch { .. }) => ACCENT,
         None => Color32::TRANSPARENT,
     }
 }
@@ -557,6 +566,21 @@ mod tests {
             steps: vec![Step::Key { key: StepKey::Tab }, Step::Key { key: StepKey::Enter }],
         };
         assert_eq!(remapping_badge(&sequence), "2 шага");
+
+        let launch = Remapping::Launch {
+            path: "notepad.exe".to_string(),
+            args: None,
+            working_dir: None,
+        };
+        assert_eq!(remapping_badge(&launch), "Запуск: notepad.exe");
+
+        let long_launch = Remapping::Launch {
+            path: "C:\\Program Files\\очень длинный путь\\app.exe".to_string(),
+            args: None,
+            working_dir: None,
+        };
+        assert!(remapping_badge(&long_launch).starts_with("Запуск: "), "бейдж запуска");
+        assert!(remapping_badge(&long_launch).ends_with('…'), "обрезка длинного пути");
     }
 
     #[test]

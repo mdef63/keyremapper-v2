@@ -801,6 +801,19 @@ fn execute_remapping(
     config: &RwLock<Config>,
     injector: &mut Option<TextInjector>,
 ) -> Result<()> {
+    // Запуск выполняется отдельно: без инжектора, буфера обмена и задержки
+    // перед вставкой — только оболочка Windows (ShellExecuteW).
+    if let Remapping::Launch {
+        path,
+        args,
+        working_dir,
+    } = remapping
+    {
+        crate::launcher::launch(path, args.as_deref(), working_dir.as_deref())?;
+        log::info!("{label}: запущено — {}", shorten(path, 60));
+        return Ok(());
+    }
+
     let settings = snapshot_settings(config);
 
     if !ensure_injector(injector, config) {
@@ -903,6 +916,9 @@ fn render_actions_with(
             .iter()
             .map(|step| render_step(step, settings, selection))
             .collect(),
+        Remapping::Launch { .. } => {
+            anyhow::bail!("действие launch выполняется отдельно и не вставляет текст")
+        }
     }
 }
 

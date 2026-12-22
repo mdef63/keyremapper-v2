@@ -9,10 +9,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::datetime;
 
-/// Версия схемы конфигурации. Миграция v1 → v2 выполняется в памяти при
+/// Версия схемы конфигурации. Миграция v1 и v2 → v3 выполняется в памяти при
 /// чтении (`Config::from_json_str`); файл на диске не переписывается до
-/// следующего сохранения.
-pub const CONFIG_VERSION: u32 = 2;
+/// следующего сохранения. Файлы с версией новее текущей отклоняются до
+/// десериализации (`future_version_error`) — без переименования в `.bak`.
+pub const CONFIG_VERSION: u32 = 3;
 pub const CONFIG_FILE_NAME: &str = "config.json";
 pub const LOG_FILE_NAME: &str = "keyremapper.log";
 pub const APP_DIR_NAME: &str = "KeyRemapper";
@@ -596,6 +597,18 @@ pub enum Remapping {
 
     #[serde(rename = "sequence")]
     Sequence { steps: Vec<Step> },
+
+    #[serde(rename = "launch")]
+    Launch {
+        /// Путь к программе, файлу, папке или URL.
+        path: String,
+        /// Аргументы командной строки (необязательно).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        args: Option<String>,
+        /// Рабочий каталог (необязательно).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        working_dir: Option<String>,
+    },
 }
 
 impl Remapping {
@@ -621,6 +634,7 @@ impl Remapping {
             Remapping::Sequence { steps } => {
                 format!("последовательность (шагов: {})", steps.len())
             }
+            Remapping::Launch { path, .. } => format!("запуск: {}", truncate(path, 60)),
         }
     }
 }
@@ -632,6 +646,23 @@ pub struct ExtraRemapping {
     pub keys: String,
     /// Действие, выполняемое при нажатии сочетания.
     pub remapping: Remapping,
+}
+
+#[derive(serde::Deserialize)]
+struct VersionProbe {
+    version: u64,
+}
+
+/// Текст ошибки, если в JSON указана версия новее поддерживаемой.
+/// Остальные случаи (нет поля, не число, битый JSON) — `None`.
+fn future_version_error(text: &str) -> Option<String> {
+    let probe: VersionProbe = serde_json::from_str(text).ok()?;
+    (probe.version > CONFIG_VERSION as u64).then(|| {
+        format!(
+            "неподдерживаемая версия конфигурации: {} (ожидается {CONFIG_VERSION})",
+            probe.version
+        )
+    })
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -741,6 +772,32 @@ fn validate_remapping_actions(
                 if let Some(issue) = validate_step(prefix, i, step, now) {
                     issues.push(issue);
                 }
+            }
+        }
+        Remapping::Launch {
+            path,
+            args,
+            working_dir,
+        } => {
+            if path.trim().is_empty() {
+                issues.push(ConfigIssue::from_text(&format!(
+                    "{prefix}: путь запуска не может быть пустым"
+                )));
+            }
+            if path.contains('\0') {
+                issues.push(ConfigIssue::from_text(&format!(
+                    "{prefix}: путь запуска содержит недопустимый символ NUL"
+                )));
+            }
+            if args.as_deref().is_some_and(|a| a.contains('\0')) {
+                issues.push(ConfigIssue::from_text(&format!(
+                    "{prefix}: аргументы запуска содержат недопустимый символ NUL"
+                )));
+            }
+            if working_dir.as_deref().is_some_and(|d| d.contains('\0')) {
+                issues.push(ConfigIssue::from_text(&format!(
+                    "{prefix}: рабочий каталог запуска содержит недопустимый символ NUL"
+                )));
             }
         }
     }
@@ -1001,12 +1058,13 @@ impl ConfigIssue {
 
 impl Config {
     /// Разбирает JSON конфигурации и применяет миграции схемы в памяти.
-    /// v1 → v2: поднимает версию до 2 (новые поля получают значения по
-    /// умолчанию через `#[serde(default)]`). Версии кроме 1 и 2 не трогает —
-    /// их отклонит `validate_all`.
+    /// v1 и v2 → v3: поднимает версию до текущей (новые поля получают
+    /// значения по умолчанию через `#[serde(default)]`). Версии 0 и больше
+    /// текущей не трогает — их отклонит `validate_all`; будущие версии
+    /// отсекает `future_version_error` ещё до десериализации.
     pub fn from_json_str(text: &str) -> Result<Config, serde_json::Error> {
         let mut config: Config = serde_json::from_str(text)?;
-        if config.version == 1 {
+        if config.version == 1 || config.version == 2 {
             config.version = CONFIG_VERSION;
         }
         Ok(config)
@@ -1297,6 +1355,12 @@ impl Config {
                 error: "файл пуст".to_string(),
                 backup,
             });
+        }
+
+        // Файл будущей версии: отклоняем до десериализации и до бэкапа —
+        // неизвестные поля/варианты не должны приводить к «Corrupted» и .bak.
+        if let Some(error) = future_version_error(text) {
+            return Ok(LoadOutcome::Invalid { error });
         }
 
         match Config::from_json_str(text) {
@@ -1660,7 +1724,7 @@ mod tests {
             });
 
         let json = serde_json::to_string(&config).unwrap();
-        assert!(json.contains("\"version\":2"), "{json}");
+        assert!(json.contains("\"version\":3"), "{json}");
         // Пустой extra_remappings не записывается.
         assert!(!json.contains("extra_remappings"), "{json}");
         assert!(json.contains("\"type\":\"special_char\""), "{json}");
@@ -1672,7 +1736,7 @@ mod tests {
     #[test]
     fn deserializes_documented_schema() {
         let json = r#"{
-            "version": 2,
+            "version": 3,
             "settings": {
                 "log_level": "info",
                 "reload_config_on_change": false,
@@ -1689,7 +1753,7 @@ mod tests {
         }"#;
 
         let config: Config = serde_json::from_str(json).unwrap();
-        assert_eq!(config.version, 2);
+        assert_eq!(config.version, 3);
         assert_eq!(config.target_processes.len(), 1);
         assert_eq!(config.target_processes[0].name.as_deref(), Some("notepad.exe"));
         assert!(config.target_processes[0].title_regex.is_none());
@@ -1711,7 +1775,7 @@ mod tests {
 
     #[test]
     fn default_settings_are_used_when_missing() {
-        let json = r#"{"version": 2}"#;
+        let json = r#"{"version": 3}"#;
         let config: Config = serde_json::from_str(json).unwrap();
         assert_eq!(config.settings, Settings::default());
         assert!(config.target_processes.is_empty());
@@ -1821,14 +1885,14 @@ mod tests {
 
     #[test]
     fn hotstrings_missing_field_is_empty() {
-        let config: Config = serde_json::from_str(r#"{"version": 2}"#).unwrap();
+        let config: Config = serde_json::from_str(r#"{"version": 3}"#).unwrap();
         assert!(config.hotstrings.is_empty());
         assert!(config.validate().is_ok());
     }
 
     #[test]
     fn theme_defaults_to_system_and_roundtrips() {
-        let config: Config = serde_json::from_str(r#"{"version": 2}"#).unwrap();
+        let config: Config = serde_json::from_str(r#"{"version": 3}"#).unwrap();
         assert_eq!(config.settings.theme, Theme::System);
 
         let mut config = Config::default();
@@ -2100,7 +2164,7 @@ mod tests {
     #[test]
     fn hotkey_modifiers_default_to_empty() {
         let config: Config = serde_json::from_str(
-            r#"{"version":2,"remappings":{"F7":{"type":"hotkey","key":"tab"}}}"#,
+            r#"{"version":3,"remappings":{"F7":{"type":"hotkey","key":"tab"}}}"#,
         )
         .unwrap();
         match &config.remappings[&KeyId::F7] {
@@ -2184,7 +2248,7 @@ mod tests {
     #[test]
     fn old_step_key_json_still_reads() {
         let config: Config = serde_json::from_str(
-            r#"{"version":2,"remappings":{"F1":{"type":"sequence","steps":[
+            r#"{"version":3,"remappings":{"F1":{"type":"sequence","steps":[
                 {"type":"key","key":"tab"},{"type":"key","key":"enter"}]}}}"#,
         )
         .unwrap();
@@ -2267,7 +2331,7 @@ mod tests {
     fn old_settings_get_new_defaults() {
         // Конфиг со старым набором настроек: новые поля получают значения по умолчанию.
         let json = r#"{
-            "version": 2,
+            "version": 3,
             "settings": {
                 "log_level": "info",
                 "reload_config_on_change": false,
@@ -2316,9 +2380,9 @@ mod tests {
 
     #[test]
     fn profile_rules_default_to_empty_and_roundtrip() {
-        // Старый конфиг без `profile_rules` — пустой список.
+        // Конфиг без `profile_rules` — пустой список.
         let config: Config = serde_json::from_str(
-            r#"{"version":2,"settings":{"log_level":"info","theme":"system"}}"#,
+            r#"{"version":3,"settings":{"log_level":"info","theme":"system"}}"#,
         )
         .unwrap();
         assert!(config.settings.profile_rules.is_empty());
@@ -2385,13 +2449,28 @@ mod tests {
     }
 
     #[test]
-    fn from_json_str_migrates_v1_to_v2() {
+    fn from_json_str_migrates_v1_and_v2_to_v3() {
+        // v1 → v3.
         let config = Config::from_json_str(
             r#"{"version":1,"remappings":{"F5":{"type":"text","value":"привет"}}}"#,
         )
         .unwrap();
-        assert_eq!(config.version, 2);
+        assert_eq!(config.version, 3);
         assert!(config.extra_remappings.is_empty());
+        assert_eq!(
+            config.remappings[&KeyId::F5],
+            Remapping::Text {
+                value: "привет".to_string()
+            }
+        );
+        assert!(config.validate().is_ok());
+
+        // v2 → v3: данные сохраняются, версия поднимается.
+        let config = Config::from_json_str(
+            r#"{"version":2,"remappings":{"F5":{"type":"text","value":"привет"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(config.version, 3);
         assert_eq!(
             config.remappings[&KeyId::F5],
             Remapping::Text {
@@ -2412,7 +2491,7 @@ mod tests {
 
         match Config::load_with_outcome(&path).unwrap() {
             LoadOutcome::Loaded(config) => {
-                assert_eq!(config.version, 2);
+                assert_eq!(config.version, 3);
                 assert!(config.extra_remappings.is_empty());
             }
             _ => panic!("ожидался LoadOutcome::Loaded"),
@@ -2420,18 +2499,18 @@ mod tests {
         // Чтение не должно переписывать файл: на диске он остаётся v1.
         assert_eq!(fs::read_to_string(&path).unwrap(), content);
 
-        // При следующем сохранении на диск попадает уже версия 2.
+        // При следующем сохранении на диск попадает уже версия 3.
         let loaded = Config::load(&path).unwrap();
         Config::save_atomic(&path, &loaded).unwrap();
         let saved = fs::read_to_string(&path).unwrap();
-        assert!(saved.contains("\"version\": 2"), "{saved}");
+        assert!(saved.contains("\"version\": 3"), "{saved}");
 
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn future_and_zero_versions_stay_invalid() {
-        for version in [0, 3] {
+        for version in [0, 4] {
             let json = format!(r#"{{"version": {version}}}"#);
             let config = Config::from_json_str(&json).unwrap();
             assert_eq!(config.version, version, "версия {version} не должна мигрировать");
@@ -2439,7 +2518,7 @@ mod tests {
             assert_eq!(issues.len(), 1, "{issues:?}");
             assert_eq!(
                 issues[0].full_text(),
-                format!("неподдерживаемая версия конфигурации: {version} (ожидается 2)")
+                format!("неподдерживаемая версия конфигурации: {version} (ожидается 3)")
             );
         }
 
@@ -2448,7 +2527,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
-        fs::write(&path, r#"{"version": 3}"#).unwrap();
+        fs::write(&path, r#"{"version": 4}"#).unwrap();
         match Config::load_with_outcome(&path).unwrap() {
             LoadOutcome::Invalid { error } => {
                 assert!(error.contains("неподдерживаемая версия"), "{error}");
@@ -2461,6 +2540,35 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".bak"))
             .collect();
         assert!(backups.is_empty(), "резервная копия для чужой версии не нужна");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn future_version_with_unknown_action_is_invalid_without_backup() {
+        // Версия проверяется до десериализации: неизвестный тип действия
+        // не должен приводить к «Corrupted» и резервной копии.
+        let dir = std::env::temp_dir().join(format!("kr-future-action-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        fs::write(
+            &path,
+            r#"{"version":4,"remappings":{"F1":{"type":"future_action"}}}"#,
+        )
+        .unwrap();
+        match Config::load_with_outcome(&path).unwrap() {
+            LoadOutcome::Invalid { error } => {
+                assert!(error.contains("неподдерживаемая версия"), "{error}");
+            }
+            _ => panic!("ожидался LoadOutcome::Invalid"),
+        }
+        let backups: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".bak"))
+            .collect();
+        assert!(backups.is_empty(), "резервная копия не создаётся");
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2490,8 +2598,163 @@ mod tests {
 
         let parsed = Config::from_json_str(&json).unwrap();
         assert_eq!(parsed, config);
-        assert_eq!(parsed.version, 2);
+        assert_eq!(parsed.version, 3);
         assert!(parsed.validate().is_ok());
+    }
+
+    #[test]
+    fn launch_remapping_roundtrip_and_shape() {
+        let mut config = Config::default();
+        config.remappings.insert(
+            KeyId::F5,
+            Remapping::Launch {
+                path: "notepad.exe".to_string(),
+                args: Some("--new-window".to_string()),
+                working_dir: None,
+            },
+        );
+        assert!(config.validate().is_ok());
+
+        let json = serde_json::to_string(&config).unwrap();
+        assert!(json.contains("\"type\":\"launch\""), "{json}");
+        assert!(json.contains("\"path\":\"notepad.exe\""), "{json}");
+        assert!(json.contains("\"args\":\"--new-window\""), "{json}");
+        // Пустой working_dir не записывается.
+        assert!(!json.contains("working_dir"), "{json}");
+
+        let parsed = Config::from_json_str(&json).unwrap();
+        assert_eq!(parsed, config);
+        assert!(parsed.validate().is_ok());
+
+        // Вариант с рабочим каталогом тоже проходит roundtrip.
+        config.remappings.insert(
+            KeyId::F5,
+            Remapping::Launch {
+                path: "C:\\Tools\\app.exe".to_string(),
+                args: None,
+                working_dir: Some("C:\\Tools".to_string()),
+            },
+        );
+        let json = serde_json::to_string(&config).unwrap();
+        assert!(json.contains("\"working_dir\":\"C:\\\\Tools\""), "{json}");
+        let parsed = Config::from_json_str(&json).unwrap();
+        assert_eq!(parsed, config);
+        assert!(parsed.validate().is_ok());
+
+        let launch = Remapping::Launch {
+            path: "notepad.exe".to_string(),
+            args: None,
+            working_dir: None,
+        };
+        assert_eq!(launch.describe(), "запуск: notepad.exe");
+    }
+
+    #[test]
+    fn launch_validation_checks_path_and_nul() {
+        let issue_text = |config: &Config| {
+            let issues = config.validate_all();
+            assert_eq!(issues.len(), 1, "{issues:?}");
+            issues[0].full_text()
+        };
+
+        // Пустой путь — у F1 и у дополнительного сочетания.
+        let mut config = Config::default();
+        config.remappings.insert(
+            KeyId::F1,
+            Remapping::Launch {
+                path: "   ".to_string(),
+                args: None,
+                working_dir: None,
+            },
+        );
+        assert!(
+            issue_text(&config).contains("F1: путь запуска не может быть пустым"),
+            "{}",
+            issue_text(&config)
+        );
+
+        let mut config = Config::default();
+        config.extra_remappings.push(ExtraRemapping {
+            keys: "Ctrl+Alt+K".to_string(),
+            remapping: Remapping::Launch {
+                path: String::new(),
+                args: None,
+                working_dir: None,
+            },
+        });
+        assert!(
+            issue_text(&config)
+                .contains("extra_remappings[0].remapping: путь запуска не может быть пустым"),
+            "{}",
+            issue_text(&config)
+        );
+
+        // NUL в пути, аргументах и рабочем каталоге.
+        let mut config = Config::default();
+        config.remappings.insert(
+            KeyId::F1,
+            Remapping::Launch {
+                path: "notepad.exe\0".to_string(),
+                args: None,
+                working_dir: None,
+            },
+        );
+        assert!(
+            issue_text(&config).contains("путь запуска содержит недопустимый символ NUL"),
+            "{}",
+            issue_text(&config)
+        );
+
+        let mut config = Config::default();
+        config.remappings.insert(
+            KeyId::F1,
+            Remapping::Launch {
+                path: "notepad.exe".to_string(),
+                args: Some("a\0b".to_string()),
+                working_dir: None,
+            },
+        );
+        assert!(
+            issue_text(&config).contains("аргументы запуска содержат недопустимый символ NUL"),
+            "{}",
+            issue_text(&config)
+        );
+
+        let mut config = Config::default();
+        config.remappings.insert(
+            KeyId::F1,
+            Remapping::Launch {
+                path: "notepad.exe".to_string(),
+                args: None,
+                working_dir: Some("c\0d".to_string()),
+            },
+        );
+        assert!(
+            issue_text(&config).contains("рабочий каталог запуска содержит недопустимый символ NUL"),
+            "{}",
+            issue_text(&config)
+        );
+
+        // Корректный запуск проходит валидацию — F1 и дополнительное сочетание.
+        let mut config = Config::default();
+        config.remappings.insert(
+            KeyId::F1,
+            Remapping::Launch {
+                path: "notepad.exe".to_string(),
+                args: Some("--new-window".to_string()),
+                working_dir: None,
+            },
+        );
+        config.extra_remappings.push(ExtraRemapping {
+            keys: "Ctrl+Alt+K".to_string(),
+            remapping: Remapping::Launch {
+                path: "https://example.com".to_string(),
+                args: None,
+                working_dir: Some("C:\\Tools".to_string()),
+            },
+        });
+        let issues = config.validate_all();
+        assert!(issues.is_empty(), "{issues:?}");
     }
 
     #[test]

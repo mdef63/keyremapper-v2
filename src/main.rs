@@ -14,6 +14,7 @@ mod hotstring;
 #[cfg(windows)]
 mod kbdhook;
 mod input;
+mod launcher;
 mod logging;
 mod matcher;
 mod placeholders;

@@ -76,7 +76,7 @@ mod tests {
         let source = dir.join("invalid.json");
         std::fs::write(
             &source,
-            r#"{"version": 2, "hotstrings": [{"trigger": "", "value": "текст"}]}"#,
+            r#"{"version": 3, "hotstrings": [{"trigger": "", "value": "текст"}]}"#,
         )
         .unwrap();
         assert!(execute(&source, Some(&target), None).is_err());
@@ -86,7 +86,7 @@ mod tests {
     }
 
     #[test]
-    fn import_migrates_v1_file_to_v2() {
+    fn import_migrates_v1_file_to_v3() {
         let dir = std::env::temp_dir().join(format!("kr-import-migrate-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -101,11 +101,11 @@ mod tests {
         let target = dir.join("target.json");
         execute(&source, Some(&target), None).unwrap();
 
-        // Импортированный файл записан уже по схеме v2.
+        // Импортированный файл записан уже по схеме v3.
         let raw = std::fs::read_to_string(&target).unwrap();
-        assert!(raw.contains("\"version\": 2"), "{raw}");
+        assert!(raw.contains("\"version\": 3"), "{raw}");
         let loaded = Config::load(&target).unwrap();
-        assert_eq!(loaded.version, 2);
+        assert_eq!(loaded.version, 3);
         assert_eq!(
             loaded.remappings[&crate::config::KeyId::F5],
             crate::config::Remapping::Text {

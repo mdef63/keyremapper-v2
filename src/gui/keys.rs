@@ -23,16 +23,18 @@ pub(super) enum ActionType {
     DateTime,
     Sequence,
     Hotkey,
+    Launch,
 }
 
 impl ActionType {
-    const ALL: [ActionType; 6] = [
+    const ALL: [ActionType; 7] = [
         ActionType::None,
         ActionType::Text,
         ActionType::SpecialChar,
         ActionType::DateTime,
         ActionType::Sequence,
         ActionType::Hotkey,
+        ActionType::Launch,
     ];
 
     fn title(self) -> &'static str {
@@ -43,6 +45,7 @@ impl ActionType {
             ActionType::DateTime => "Дата/время",
             ActionType::Sequence => "Последовательность",
             ActionType::Hotkey => "Сочетание клавиш",
+            ActionType::Launch => "Запуск",
         }
     }
 
@@ -53,6 +56,7 @@ impl ActionType {
             Some(Remapping::DateTime { .. }) => ActionType::DateTime,
             Some(Remapping::Sequence { .. }) => ActionType::Sequence,
             Some(Remapping::Hotkey { .. }) => ActionType::Hotkey,
+            Some(Remapping::Launch { .. }) => ActionType::Launch,
             None => ActionType::None,
         }
     }
@@ -227,6 +231,12 @@ pub(super) struct KeyDraft {
     pub(super) hotkey_modifiers: Vec<Modifier>,
     /// Клавиша сочетания клавиш (`ActionType::Hotkey`).
     pub(super) hotkey_key: HotkeyKey,
+    /// Путь запуска (`ActionType::Launch`).
+    pub(super) launch_path: String,
+    /// Аргументы запуска (`ActionType::Launch`).
+    pub(super) launch_args: String,
+    /// Рабочий каталог запуска (`ActionType::Launch`).
+    pub(super) launch_working_dir: String,
 }
 
 impl KeyDraft {
@@ -240,6 +250,9 @@ impl KeyDraft {
             steps: Vec::new(),
             hotkey_modifiers: Vec::new(),
             hotkey_key: HotkeyKey::Tab,
+            launch_path: String::new(),
+            launch_args: String::new(),
+            launch_working_dir: String::new(),
         }
     }
 
@@ -278,6 +291,15 @@ impl KeyDraft {
                 draft.hotkey_modifiers = modifiers.clone();
                 draft.hotkey_key = *key;
             }
+            Some(Remapping::Launch {
+                path,
+                args,
+                working_dir,
+            }) => {
+                draft.launch_path = path.clone();
+                draft.launch_args = args.clone().unwrap_or_default();
+                draft.launch_working_dir = working_dir.clone().unwrap_or_default();
+            }
             None => {}
         }
 
@@ -301,6 +323,8 @@ impl KeyDraft {
             self.action_type = ActionType::DateTime;
         } else if self.steps.iter().any(StepDraft::is_filled) {
             self.action_type = ActionType::Sequence;
+        } else if !self.launch_path.trim().is_empty() {
+            self.action_type = ActionType::Launch;
         }
     }
 
@@ -353,6 +377,20 @@ impl KeyDraft {
                 modifiers: self.hotkey_modifiers.clone(),
                 key: self.hotkey_key,
             }),
+            ActionType::Launch => {
+                let path = self.launch_path.trim();
+                if path.is_empty() {
+                    None
+                } else {
+                    let args = self.launch_args.trim();
+                    let working_dir = self.launch_working_dir.trim();
+                    Some(Remapping::Launch {
+                        path: path.to_string(),
+                        args: (!args.is_empty()).then(|| args.to_string()),
+                        working_dir: (!working_dir.is_empty()).then(|| working_dir.to_string()),
+                    })
+                }
+            }
         }
     }
 }
@@ -837,6 +875,62 @@ impl super::GuiApp {
                         ui,
                         format!("Предпросмотр: {}", hotkey_label(&draft.hotkey_modifiers, draft.hotkey_key)),
                     );
+                }
+                ActionType::Launch => {
+                    ui.label("Путь (программа, файл, папка или URL):");
+                    ui.horizontal(|ui| {
+                        if ui.text_edit_singleline(&mut draft.launch_path).changed() {
+                            changed = true;
+                        }
+                        if ui.button("Выбрать файл…").clicked() {
+                            if let Some(file) = rfd::FileDialog::new().pick_file() {
+                                if let Some(path) = file.to_str() {
+                                    draft.launch_path = path.to_string();
+                                    changed = true;
+                                }
+                            }
+                        }
+                    });
+                    hint(
+                        ui,
+                        "Например: notepad.exe, C:\\Windows\\notepad.exe или https://example.com",
+                    );
+
+                    ui.add_space(4.0);
+                    ui.label("Аргументы (необязательно):");
+                    if ui.text_edit_singleline(&mut draft.launch_args).changed() {
+                        changed = true;
+                    }
+                    hint(ui, "Строка параметров, например: --new-window https://example.com");
+
+                    ui.add_space(4.0);
+                    ui.label("Рабочий каталог (необязательно):");
+                    ui.horizontal(|ui| {
+                        if ui.text_edit_singleline(&mut draft.launch_working_dir).changed() {
+                            changed = true;
+                        }
+                        if ui.button("Выбрать папку…").clicked() {
+                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                if let Some(path) = dir.to_str() {
+                                    draft.launch_working_dir = path.to_string();
+                                    changed = true;
+                                }
+                            }
+                        }
+                    });
+                    hint(ui, "Пусто — текущий каталог");
+
+                    if !draft.launch_path.trim().is_empty() {
+                        preview = Some(PreviewContent::Text(format!(
+                            "Запуск: {}{}",
+                            draft.launch_path.trim(),
+                            if draft.launch_args.trim().is_empty() {
+                                String::new()
+                            } else {
+                                format!(" {}", draft.launch_args.trim())
+                            }
+                        )));
+                    }
                 }
             }
         }
