@@ -251,6 +251,7 @@ pub fn is_reserved_combo(spec: &HotkeySpec) -> bool {
 }
 
 /// Часто используемые сочетания — только предупреждение в GUI.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn is_common_combo(spec: &HotkeySpec) -> bool {
     let only = |modifier: Modifier| spec.modifiers.len() == 1 && spec.modifiers[0] == modifier;
     (only(Modifier::Ctrl)

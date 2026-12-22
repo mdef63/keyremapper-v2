@@ -100,6 +100,8 @@ mod windows_extra {
     }
 
     /// Запущен ли уже перехват: мьютекс защиты существует в системе.
+    // Статус показывает только GUI-редактор.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub fn is_running() -> bool {
         let name = to_wide(super::MUTEX_NAME);
         unsafe {
@@ -170,6 +172,7 @@ mod windows_extra {
 
 /// Запущен ли уже перехват клавиш (для статуса в GUI).
 /// На платформах без перехвата всегда false.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn is_running() -> bool {
     #[cfg(windows)]
     {

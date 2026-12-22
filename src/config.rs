@@ -885,6 +885,8 @@ impl TargetProcess {
     }
 
     /// Нормализует поля перед сохранением: trim и пустые значения → None.
+    // Вызывается только сохранением GUI-редактора.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub fn normalize(&mut self) {
         fn clean(value: &Option<String>) -> Option<String> {
             value

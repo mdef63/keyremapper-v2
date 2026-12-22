@@ -885,6 +885,8 @@ fn template_needs_selection(remapping: &Remapping) -> bool {
 
 /// Превращает назначение клавиши в последовательность действий ввода.
 /// Текст проходит через подстановки %DATE%/%TIME%/%CLIPBOARD%/%SELECTION%.
+// Вне GUI вызывается только вкладкой «Проверка» и тестами.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub(crate) fn render_actions(
     remapping: &Remapping,
     settings: &crate::config::Settings,

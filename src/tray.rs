@@ -443,6 +443,7 @@ fn to_wide(value: &str) -> Vec<u16> {
 // ---------------------------------------------------------------------------
 
 /// Размер значка окна GUI.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub const ICON_SIZE: i32 = 32;
 /// Размер значка в трее: Windows масштабирует 16×16 сама, но свой
 /// 16×16 DIB рисует чётче, чем уменьшенная копия 32×32.
@@ -478,6 +479,7 @@ fn icon_pixel(size: i32, x: i32, y: i32, enabled: bool) -> Option<[u8; 4]> {
 
 /// Значок как RGBA-пиксели сверху-вниз — для иконки окна GUI.
 /// Возвращает (ширина, высота, буфер).
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn icon_rgba(size: u32) -> (u32, u32, Vec<u8>) {
     let size = size as i32;
     let mut rgba = vec![0u8; (size * size * 4) as usize];
