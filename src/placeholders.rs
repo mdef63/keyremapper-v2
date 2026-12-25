@@ -235,10 +235,10 @@ mod tests {
 
     #[test]
     fn clipboard_token_never_panics() {
-        // Буфер обмена может быть недоступен в срезах без сессии —
-        // подстановка обязана вернуть текст (возможно, пустой).
-        let expanded = expand("%CLIPBOARD%", &settings());
-        assert!(!expanded.contains("%CLIPBOARD%"));
+        // Буфер обмена может быть недоступен в срезах без сессии, а в самом
+        // буфере может лежать что угодно (даже строка «%CLIPBOARD%»).
+        // Проверяем только отсутствие паники при подстановке.
+        let _ = expand("%CLIPBOARD%", &settings());
     }
 
     #[test]

@@ -26,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyMenu, DestroyWindow, GetCursorPos, GetSystemMetrics, LoadCursorW, PostMessageW,
     PostQuitMessage, RegisterClassExW, SetForegroundWindow, TrackPopupMenu, HICON, HWND_MESSAGE,
     ICONINFO, IDC_ARROW, MENU_ITEM_FLAGS, MF_CHECKED, MF_POPUP, MF_SEPARATOR, SM_CXSMICON,
-    TPM_RIGHTBUTTON, WM_COMMAND, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WNDCLASSEXW,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_COMMAND, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WNDCLASSEXW,
 };
 
 const CLASS_NAME: &str = "KeyRemapperTrayWindow";
@@ -528,9 +528,24 @@ unsafe fn show_menu(hwnd: HWND) {
     let _ = SetForegroundWindow(hwnd);
     let mut point = POINT::default();
     let _ = GetCursorPos(&mut point);
-    let _ = TrackPopupMenu(menu, TPM_RIGHTBUTTON, point.x, point.y, 0, hwnd, None);
+    // TPM_RETURNCMD: команда ставится в очередь после закрытия меню, вне
+    // его модального цикла. Иначе PostQuitMessage из «Выход» съедается
+    // циклом TrackPopupMenu, и message loop продолжает работать (процесс
+    // и значок трея остаются висеть).
+    let command = TrackPopupMenu(
+        menu,
+        TPM_RIGHTBUTTON | TPM_RETURNCMD,
+        point.x,
+        point.y,
+        0,
+        hwnd,
+        None,
+    );
     let _ = PostMessageW(hwnd, WM_FLUSH, WPARAM::default(), LPARAM::default());
     let _ = DestroyMenu(menu);
+    if command.0 != 0 {
+        let _ = PostMessageW(hwnd, WM_COMMAND, WPARAM(command.0 as usize), LPARAM(0));
+    }
 }
 
 fn spawn_editor(config_path: &Path) {
