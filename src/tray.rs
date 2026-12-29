@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, HBRUSH, HGDIOBJ}
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
-    NIM_MODIFY, NOTIFYICONDATAW,
+    NIM_MODIFY, NOTIFYICONDATAW, NOTIFY_ICON_DATA_FLAGS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
@@ -202,19 +202,27 @@ unsafe fn install_inner(
     Ok(())
 }
 
+/// Базовые поля NOTIFYICONDATAW для значка трея. `uCallbackMessage`
+/// обязателен при любом NIM_ADD/NIM_MODIFY с NIF_MESSAGE: иначе
+/// Shell_NotifyIcon сбрасывает сообщение обратного вызова и значок
+/// перестаёт реагировать на клики.
+fn icon_data(hwnd: HWND, icon: HICON, flags: NOTIFY_ICON_DATA_FLAGS) -> NOTIFYICONDATAW {
+    NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: TRAY_ID,
+        uFlags: flags,
+        uCallbackMessage: TRAY_CALLBACK,
+        hIcon: icon,
+        ..Default::default()
+    }
+}
+
 unsafe fn add_icon(ptr: *const TrayState) -> Result<()> {
     let state = &*ptr;
     let tip = to_wide("KeyRemapper — перехват клавиш F1–F12");
 
-    let mut data = NOTIFYICONDATAW {
-        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-        hWnd: state.hwnd,
-        uID: TRAY_ID,
-        uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
-        uCallbackMessage: TRAY_CALLBACK,
-        hIcon: state.icon,
-        ..Default::default()
-    };
+    let mut data = icon_data(state.hwnd, state.icon, NIF_MESSAGE | NIF_ICON | NIF_TIP);
     // szTip — фиксированный массив [u16; 128]; копируем ровно столько,
     // сколько занимает строка (to_wide уже добавляет нулевой терминатор,
     // остаток массива обнулён Default).
@@ -267,14 +275,7 @@ fn update_after_toggle() {
         };
         let old_icon = std::mem::replace(&mut state.icon, new_icon);
 
-        let mut data = NOTIFYICONDATAW {
-            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: state.hwnd,
-            uID: TRAY_ID,
-            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
-            hIcon: state.icon,
-            ..Default::default()
-        };
+        let mut data = icon_data(state.hwnd, state.icon, NIF_MESSAGE | NIF_ICON | NIF_TIP);
         let tip = to_wide(if enabled {
             "KeyRemapper — перехват клавиш включён"
         } else {
@@ -1045,5 +1046,18 @@ mod tests {
     fn tray_icon_size_is_positive() {
         // Системная метрика должна давать размер значка трее (>= 16).
         assert!(tray_icon_size() >= 16);
+    }
+
+    #[test]
+    fn icon_data_keeps_callback_message() {
+        // NIM_MODIFY с NIF_MESSAGE без uCallbackMessage сбрасывает обработку
+        // кликов по значку — после переключения перехвата трей «умирал».
+        let data = icon_data(
+            HWND::default(),
+            HICON(std::ptr::null_mut()),
+            NIF_MESSAGE | NIF_ICON | NIF_TIP,
+        );
+        assert_eq!(data.uCallbackMessage, TRAY_CALLBACK);
+        assert_ne!(data.uFlags.0 & NIF_MESSAGE.0, 0);
     }
 }
