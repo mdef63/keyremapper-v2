@@ -18,6 +18,147 @@ use crate::ui_style::{
     apply_theme, card, danger_button, extra_keycap, hint, keycap, primary_button, semibold, tokens,
 };
 
+/// Читает текст из системного буфера обмена (нормализуя переводы строк).
+pub(super) fn clipboard_text() -> Option<String> {
+    arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard.get_text())
+        .ok()
+        .map(|text| text.replace("\r\n", "\n"))
+        .filter(|text| !text.is_empty())
+}
+
+/// Физические сочетания клавиш за кадр. Нужны как обход особенности
+/// egui-winit 0.27: на нелатинской раскладке logical_key становится
+/// кириллицей, и Ctrl+V/C/X/A/S/Z не доходят до egui.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct PhysicalShortcuts {
+    paste: bool,
+    copy: bool,
+    cut: bool,
+    select_all: bool,
+    save: bool,
+    undo: bool,
+    redo: bool,
+    zoom_in: bool,
+    zoom_out: bool,
+    zoom_reset: bool,
+    tab: Option<usize>,
+}
+
+/// Опрашивает физическое состояние клавиш (только когда окно в фокусе).
+#[cfg(windows)]
+fn poll_physical_shortcuts(previous: &mut u32) -> PhysicalShortcuts {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+
+    // Ctrl, Shift, Alt, V, Insert, S, Z, =, -, 0, 1..6, C, X, A.
+    const KEYS: [i32; 19] = [
+        0x11, 0x10, 0x12, 0x56, 0x2D, 0x53, 0x5A, 0xBB, 0xBD, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35,
+        0x36, 0x43, 0x58, 0x41,
+    ];
+    let ours = unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            false
+        } else {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            pid == std::process::id()
+        }
+    };
+    if !ours {
+        *previous = 0;
+        return PhysicalShortcuts::default();
+    }
+    let mut now = 0u32;
+    for (index, vk) in KEYS.iter().enumerate() {
+        let down = (unsafe { GetAsyncKeyState(*vk) } as u16 & 0x8000) != 0;
+        if down {
+            now |= 1 << index;
+        }
+    }
+    let pressed = now & !*previous;
+    *previous = now;
+    let down = |index: usize| now & (1 << index) != 0;
+    let edge = |index: usize| pressed & (1 << index) != 0;
+    let ctrl = down(0);
+    let shift = down(1);
+    let tab = if ctrl {
+        (10..16).find(|index| edge(*index)).map(|index| index - 10)
+    } else {
+        None
+    };
+    PhysicalShortcuts {
+        paste: (ctrl && edge(3)) || (shift && edge(4)),
+        copy: ctrl && edge(16),
+        cut: ctrl && edge(17),
+        select_all: ctrl && edge(18),
+        save: ctrl && edge(5),
+        undo: ctrl && !shift && edge(6),
+        redo: ctrl && shift && edge(6),
+        zoom_in: ctrl && edge(7),
+        zoom_out: ctrl && edge(8),
+        zoom_reset: ctrl && edge(9),
+        tab,
+    }
+}
+
+#[cfg(not(windows))]
+fn poll_physical_shortcuts(previous: &mut u32) -> PhysicalShortcuts {
+    *previous = 0;
+    PhysicalShortcuts::default()
+}
+
+/// Добавляет egui-события редактирования для физических Ctrl+V/C/X/A, если
+/// egui-winit их не сгенерировал (нелатинская раскладка).
+fn inject_physical_editing(ctx: &egui::Context, shortcuts: &PhysicalShortcuts) {
+    if shortcuts.paste
+        && !ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))))
+    {
+        if let Some(text) = clipboard_text() {
+            ctx.input_mut(|i| i.events.push(egui::Event::Paste(text)));
+        }
+    }
+    if shortcuts.copy && !ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
+        ctx.input_mut(|i| i.events.push(egui::Event::Copy));
+    }
+    if shortcuts.cut && !ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Cut))) {
+        ctx.input_mut(|i| i.events.push(egui::Event::Cut));
+    }
+    if shortcuts.select_all {
+        let exists = ctx.input(|i| {
+            i.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::A,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if modifiers.command
+                )
+            })
+        });
+        if !exists {
+            ctx.input_mut(|i| {
+                i.events.push(egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: Some(egui::Key::A),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers {
+                        alt: false,
+                        ctrl: true,
+                        shift: false,
+                        mac_cmd: false,
+                        command: true,
+                    },
+                });
+            });
+        }
+    }
+}
+
 /// Активная вкладка центральной панели.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -718,6 +859,8 @@ struct GuiApp {
     allow_close: bool,
     /// Активная запись горячей клавиши; `None` — записи нет.
     recorder: Option<keys::RecorderTarget>,
+    /// Состояние физических клавиш в прошлом кадре (обход нелатинской раскладки).
+    physical_keys_down: u32,
     /// Окно переименования текущего профиля; `None` — закрыто.
     profile_rename_dialog: Option<String>,
     /// Имя профиля, ожидающего подтверждения удаления.
@@ -782,6 +925,7 @@ impl GuiApp {
             pending_import: None,
             allow_close: false,
             recorder: None,
+            physical_keys_down: 0,
             profile_rename_dialog: None,
             pending_profile_delete: None,
             interception_running: crate::single_instance::is_running(),
@@ -1748,32 +1892,40 @@ impl eframe::App for GuiApp {
         if modal_open {
             self.recorder = None;
         }
+        let physical = poll_physical_shortcuts(&mut self.physical_keys_down);
         let was_recording = self.recorder.is_some();
         if let Some(target) = self.recorder {
             self.process_recorder_input(ctx, target);
         }
+        if !was_recording && self.recorder.is_none() {
+            // Ctrl+V/C/X/A на русской раскладке не приходят из egui-winit —
+            // добавляем события по физическим клавишам.
+            inject_physical_editing(ctx, &physical);
+        }
 
         if !was_recording {
             // Ctrl+S — быстрое сохранение.
-            if ctx.input(|i| i.key_pressed(egui::Key::S) && i.modifiers.command) {
+            if physical.save || ctx.input(|i| i.key_pressed(egui::Key::S) && i.modifiers.command) {
                 let path = self.active_path();
                 self.state.save(&path);
             }
             // Ctrl+1…6 — переход на вкладку по номеру.
-            let tab_shortcut = ctx.input(|i| {
-                if !i.modifiers.command {
-                    return None;
-                }
-                [
-                    egui::Key::Num1,
-                    egui::Key::Num2,
-                    egui::Key::Num3,
-                    egui::Key::Num4,
-                    egui::Key::Num5,
-                    egui::Key::Num6,
-                ]
-                .iter()
-                .position(|key| i.key_pressed(*key))
+            let tab_shortcut = physical.tab.or_else(|| {
+                ctx.input(|i| {
+                    if !i.modifiers.command {
+                        return None;
+                    }
+                    [
+                        egui::Key::Num1,
+                        egui::Key::Num2,
+                        egui::Key::Num3,
+                        egui::Key::Num4,
+                        egui::Key::Num5,
+                        egui::Key::Num6,
+                    ]
+                    .iter()
+                    .position(|key| i.key_pressed(*key))
+                })
             });
             if let Some(index) = tab_shortcut {
                 if let Some(tab) = Tab::ALL.get(index) {
@@ -1787,12 +1939,12 @@ impl eframe::App for GuiApp {
                     i.modifiers.shift,
                 )
             });
-            if z_pressed {
-                if shift {
-                    self.state.redo();
-                } else {
-                    self.state.undo();
-                }
+            let undo = physical.undo || (z_pressed && !shift);
+            let redo = physical.redo || (z_pressed && shift);
+            if undo {
+                self.state.undo();
+            } else if redo {
+                self.state.redo();
             }
 
             // Ctrl+= / Ctrl+- / Ctrl+0 — масштаб интерфейса (0.8–1.6, шаг 0.1;
@@ -1807,8 +1959,11 @@ impl eframe::App for GuiApp {
                     i.key_pressed(egui::Key::Num0),
                 )
             });
-            if command && (equals || minus || zero) {
-                let next = next_zoom(ctx.zoom_factor(), equals, minus, zero);
+            let zoom_in = physical.zoom_in || (command && equals);
+            let zoom_out = physical.zoom_out || (command && minus);
+            let zoom_reset = physical.zoom_reset || (command && zero);
+            if zoom_in || zoom_out || zoom_reset {
+                let next = next_zoom(ctx.zoom_factor(), zoom_in, zoom_out, zoom_reset);
                 ctx.set_zoom_factor(next);
                 ctx.request_repaint();
             }
@@ -3217,5 +3372,78 @@ mod tests {
             );
             assert!(used.top() >= -1.0, "width {w}: top overflow {used:?}");
         }
+    }
+
+    #[test]
+    fn text_field_accepts_typed_text() {
+        let mut app = GuiApp::new(Config::default(), std::path::PathBuf::from("config.json"));
+        app.state.selected = Some(Target::Key(KeyId::F5));
+        {
+            let draft = app.state.draft_mut(KeyId::F5);
+            draft.action_type = ActionType::Text;
+        }
+        let ctx = egui::Context::default();
+        crate::ui_style::apply_theme(&ctx, true);
+        let make_raw = |events: Vec<egui::Event>| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 700.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let draw = |ctx: &egui::Context, app: &mut GuiApp| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.draw_key_tab(ui);
+            });
+        };
+        let output = ctx.run(make_raw(vec![]), |ctx| draw(ctx, &mut app));
+        let mut label_pos = None;
+        for clipped in &output.shapes {
+            if let egui::Shape::Text(t) = &clipped.shape {
+                if t.galley.text().contains("Текст, который вставляется") {
+                    label_pos = Some(t.pos);
+                }
+            }
+        }
+        let pos = label_pos.expect("подпись поля текста не найдена") + egui::vec2(120.0, 60.0);
+        let click_down = egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        };
+        let click_up = egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        };
+        let _ = ctx.run(
+            make_raw(vec![egui::Event::PointerMoved(pos), click_down.clone()]),
+            |ctx| draw(ctx, &mut app),
+        );
+        let _ = ctx.run(make_raw(vec![click_up]), |ctx| draw(ctx, &mut app));
+        let _ = ctx.run(
+            make_raw(vec![egui::Event::Text("тест".to_string())]),
+            |ctx| draw(ctx, &mut app),
+        );
+        // Вставка из буфера приходит событием Paste (в т.ч. от обхода
+        // нелатинской раскладки в update).
+        let _ = ctx.run(
+            make_raw(vec![egui::Event::Paste(" и вставка".to_string())]),
+            |ctx| draw(ctx, &mut app),
+        );
+        let text = app.state.drafts[AppState::draft_slot(KeyId::F5)]
+            .as_ref()
+            .map(|draft| draft.text.clone())
+            .unwrap_or_default();
+        assert_eq!(text, "тест и вставка");
+        assert_eq!(
+            app.state.config.remappings.get(&KeyId::F5),
+            Some(&Remapping::Text {
+                value: "тест и вставка".to_string()
+            })
+        );
     }
 }

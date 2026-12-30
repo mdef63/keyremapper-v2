@@ -132,9 +132,19 @@ impl super::GuiApp {
                         edits.push((index, trigger.clone(), value.clone()));
                     }
 
-                    // Чипы быстрой вставки подстановок.
+                    // Быстрая вставка из буфера и чипы подстановок.
                     ui.add_space(2.0);
                     ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .button("Вставить из буфера")
+                            .on_hover_text("Добавить текст из буфера обмена в конец (Ctrl+V)")
+                            .clicked()
+                        {
+                            if let Some(text) = super::clipboard_text() {
+                                value.push_str(&text);
+                                edits.push((index, trigger.clone(), value.clone()));
+                            }
+                        }
                         for token in ["%DATE%", "%TIME%", "%CLIPBOARD%", "%SELECTION%"] {
                             if token_chip(ui, token).clicked() {
                                 value.push_str(token);

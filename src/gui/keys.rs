@@ -941,6 +941,16 @@ impl super::GuiApp {
                     );
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .button("Вставить из буфера")
+                            .on_hover_text("Добавить текст из буфера обмена в конец (Ctrl+V)")
+                            .clicked()
+                        {
+                            if let Some(text) = super::clipboard_text() {
+                                draft.text.push_str(&text);
+                                changed = true;
+                            }
+                        }
                         for token in ["%DATE%", "%TIME%", "%CLIPBOARD%", "%SELECTION%"] {
                             if token_chip(ui, token).clicked() {
                                 draft.text.push_str(token);
